@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SubShell</title>
+<meta name="description" content="Describe an idea. A team of AI agents plans it, builds it, tests it, fixes it and shows you proof that it works.">
+<meta property="og:title" content="SubShell">
+<meta property="og:description" content="Describe it. Agents build it, test it and fix it.">
+<meta property="og:image" content="https://coppsary.github.io/subshell/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#070808">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="inter.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face{font-family:Inter;src:url(inter.woff2) format("woff2");font-weight:100 900;font-display:swap}
+:root{color-scheme:dark;--bg:#070808;--ink:#f4f5f5;--soft:#9da3a1;--line:#1f2322;--pane:#0e1010;--lit:#3be39a;--big:clamp(31px,5.6vw,64px)}
+*{box-sizing:border-box;min-width:0;margin:0}
+html{scroll-behavior:smooth;scroll-padding-top:88px}
+/* One typeface, two sizes: 16px and --big. */
+body{background:var(--bg);color:var(--ink);font:400 16px/1.5 Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip}
+h1,h2{font-size:var(--big);line-height:1.04;font-weight:600;letter-spacing:-.045em;text-wrap:balance}
+h3{font-size:16px;font-weight:600}
+p{color:var(--soft);text-wrap:pretty}
+a{color:inherit;text-decoration:none}
+ul{list-style:none;padding:0}
+svg{display:block;flex:none;width:20px;height:20px}
+.wrap{width:min(1120px,100% - 40px);margin-inline:auto}
+:focus-visible{outline:2px solid var(--lit);outline-offset:3px;border-radius:8px}
+
+header{position:sticky;top:12px;z-index:5;width:min(1120px,100% - 24px);height:60px;margin:12px auto 0;padding:0 8px 0 18px;display:flex;align-items:center;gap:28px;border:1px solid var(--line);border-radius:14px;background:#0b0d0df2}
+header>a:first-child{display:flex;align-items:center;gap:10px;font-weight:600;margin-right:auto}
+header nav{display:flex;gap:28px;color:var(--soft)}
+header nav a:hover,footer a:hover{color:var(--ink)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:44px;padding:0 18px;border-radius:10px;background:var(--ink);color:#0a0b0b;font-weight:600;white-space:nowrap}
+.btn:hover{background:#fff}
+.btn.quiet{background:#161919;color:var(--ink)}
+.btn.quiet:hover{background:#1f2322}
+
+.hero{position:relative;text-align:center;padding-top:clamp(72px,11vw,136px)}
+.beams{position:absolute;inset:-84px 0 auto;height:860px;z-index:-1;overflow:hidden;-webkit-mask:linear-gradient(#000 45%,transparent);mask:linear-gradient(#000 45%,transparent)}
+.beams i{position:absolute;top:-10%;height:120%;width:clamp(64px,9vw,128px);left:calc(50% + var(--x)*clamp(70px,10vw,142px));transform:skewX(-26.57deg);background:linear-gradient(180deg,transparent var(--a),#063724 calc(var(--a) + 12%),#12a868 calc(var(--a) + 27%),#53f0ae calc(var(--a) + 33%),#0b6a45 calc(var(--a) + 42%),#04150f calc(var(--a) + 56%),transparent calc(var(--a) + 66%));opacity:var(--o)}
+.beams::after{content:"";position:absolute;inset:0;background:radial-gradient(ellipse 48% 40% at 50% 42%,#070808e8 20%,#07080899 60%,transparent)}
+.hero p{max-width:560px;margin:22px auto 30px;color:#c6cbc9}
+.acts{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.state{margin-top:16px}
+
+.app{margin:clamp(56px,7vw,88px) auto 0;border:1px solid #2a302e;border-radius:16px;background:var(--pane);text-align:left;overflow:hidden;box-shadow:0 -1px 0 #3be39a55,0 40px 100px #000}
+.goal{display:flex;align-items:center;gap:12px;height:60px;padding:0 20px;border-bottom:1px solid var(--line)}
+.goal span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.goal svg{color:var(--lit)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.cols ul{padding:10px}
+.cols ul+ul{border-left:1px solid var(--line)}
+.cols li{display:flex;align-items:center;gap:12px;min-height:48px;padding:6px 10px;border-radius:9px}
+.cols li:not(.head) span:last-child{margin-left:auto;color:var(--soft);text-align:right}
+.cols li.on{background:#191d1c}
+.cols .ok{color:var(--lit)}.cols .bad{color:#ff7b72}.cols .wait{color:var(--soft)}
+.cols .head{color:var(--soft)}
+
+.works{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:20px 28px;padding-block:56px}
+.works li{display:flex;align-items:center;gap:10px;color:#c6cbc9}
+.works li:first-child{width:100%;justify-content:center;color:var(--soft)}
+
+.feats{border-top:1px solid var(--line);padding-block:clamp(72px,10vw,128px)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:44px 48px;margin-top:clamp(40px,6vw,72px)}
+.grid svg{color:var(--lit);width:24px;height:24px;margin-bottom:16px}
+.grid p{margin-top:4px}
+
+.get{position:relative;overflow:hidden;border-top:1px solid var(--line);text-align:center;padding-block:clamp(80px,11vw,144px)}
+.get p{margin:18px auto 28px;max-width:520px}
+footer{border-top:1px solid var(--line);color:var(--soft)}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;padding-block:28px}
+footer .wrap>:first-child{margin-right:auto;display:flex;align-items:center;gap:10px}
+@media(max-width:860px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 28px}}
+@media(max-width:680px){header nav{display:none}.cols{grid-template-columns:minmax(0,1fr)}.cols ul+ul{border-left:0;border-top:1px solid var(--line)}.works{gap:18px 24px}}
+@media(max-width:480px){.grid{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<svg hidden style="display:none"><symbol id="i-Download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path></symbol><symbol id="b-github" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol><symbol id="i-Sparkles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"></path><path d="M20 2v4"></path><path d="M22 4h-4"></path><circle cx="4" cy="20" r="2"></circle></symbol><symbol id="i-Network" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="16" y="16" width="6" height="6" rx="1"></rect><rect x="2" y="16" width="6" height="6" rx="1"></rect><rect x="9" y="2" width="6" height="6" rx="1"></rect><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"></path><path d="M12 12V8"></path></symbol><symbol id="b-claude" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z"/></symbol><symbol id="b-codex" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"/></symbol><symbol id="b-gemini" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z"/></symbol><symbol id="i-BadgeCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z"></path><path d="m9 12 2 2 4-4"></path></symbol><symbol id="i-CircleCheck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol><symbol id="i-CircleX" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="m15 9-6 6"></path><path d="m9 9 6 6"></path></symbol><symbol id="i-CircleDashed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.1 2.182a10 10 0 0 1 3.8 0"></path><path d="M13.9 21.818a10 10 0 0 1-3.8 0"></path><path d="M17.609 3.721a10 10 0 0 1 2.69 2.7"></path><path d="M2.182 13.9a10 10 0 0 1 0-3.8"></path><path d="M20.279 17.609a10 10 0 0 1-2.7 2.69"></path><path d="M21.818 10.1a10 10 0 0 1 0 3.8"></path><path d="M3.721 6.391a10 10 0 0 1 2.7-2.69"></path><path d="M6.391 20.279a10 10 0 0 1-2.69-2.7"></path></symbol><symbol id="b-kiro" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M4.594 6.677C6.67-2.226 18.746-2.211 21.16 6.632c.353 1.297 1.725 7.582-1.673 13.747-1.545 2.797-5.841 5.49-6.99 1.883C8.6 25.477 3.315 24.1 5.789 18.609l-.318.143c-3.57 1.305-3.863-1.208-3.173-2.513.45-.84.727-1.335.937-1.897.353-.975.458-1.568.593-2.498.27-1.837.277-3.607.765-5.167zm8.37.01a.92.92 0 00-.81.428c-.217.323-.33.825-.33 1.462 0 .705.15 1.89 1.14 1.89h.008c.757 0 1.214-.705 1.214-1.89 0-.622-.127-1.125-.367-1.455a1.014 1.014 0 00-.855-.435zm4.08 0a.92.92 0 00-.81.428c-.217.323-.33.825-.33 1.462 0 .705.15 1.89 1.14 1.89h.008c.757 0 1.215-.705 1.215-1.89 0-.622-.128-1.125-.368-1.455a1.014 1.014 0 00-.855-.435z"/></symbol><symbol id="b-figma" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M15.852 8.981h-4.588V0h4.588c2.476 0 4.49 2.014 4.49 4.49s-2.014 4.491-4.49 4.491zM12.735 7.51h3.117c1.665 0 3.019-1.355 3.019-3.019s-1.355-3.019-3.019-3.019h-3.117V7.51zm0 1.471H8.148c-2.476 0-4.49-2.014-4.49-4.49S5.672 0 8.148 0h4.588v8.981zm-4.587-7.51c-1.665 0-3.019 1.355-3.019 3.019s1.354 3.02 3.019 3.02h3.117V1.471H8.148zm4.587 15.019H8.148c-2.476 0-4.49-2.014-4.49-4.49s2.014-4.49 4.49-4.49h4.588v8.98zM8.148 8.981c-1.665 0-3.019 1.355-3.019 3.019s1.355 3.019 3.019 3.019h3.117V8.981H8.148zM8.172 24c-2.489 0-4.515-2.014-4.515-4.49s2.014-4.49 4.49-4.49h4.588v4.441c0 2.503-2.047 4.539-4.563 4.539zm-.024-7.51a3.023 3.023 0 0 0-3.019 3.019c0 1.665 1.365 3.019 3.044 3.019 1.705 0 3.093-1.376 3.093-3.068v-2.97H8.148zm7.704 0h-.098c-2.476 0-4.49-2.014-4.49-4.49s2.014-4.49 4.49-4.49h.098c2.476 0 4.49 2.014 4.49 4.49s-2.014 4.49-4.49 4.49zm-.097-7.509c-1.665 0-3.019 1.355-3.019 3.019s1.355 3.019 3.019 3.019h.098c1.665 0 3.019-1.355 3.019-3.019s-1.355-3.019-3.019-3.019h-.098z"/></symbol><symbol id="b-linear" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M2.886 4.18A11.982 11.982 0 0 1 11.99 0C18.624 0 24 5.376 24 12.009c0 3.64-1.62 6.903-4.18 9.105L2.887 4.18ZM1.817 5.626l16.556 16.556c-.524.33-1.075.62-1.65.866L.951 7.277c.247-.575.537-1.126.866-1.65ZM.322 9.163l14.515 14.515c-.71.172-1.443.282-2.195.322L0 11.358a12 12 0 0 1 .322-2.195Zm-.17 4.862 9.823 9.824a12.02 12.02 0 0 1-9.824-9.824Z"/></symbol><symbol id="b-notion" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M4.459 4.208c.746.606 1.026.56 2.428.466l13.215-.793c.28 0 .047-.28-.046-.326L17.86 1.968c-.42-.326-.981-.7-2.055-.607L3.01 2.295c-.466.046-.56.28-.374.466zm.793 3.08v13.904c0 .747.373 1.027 1.214.98l14.523-.84c.841-.046.935-.56.935-1.167V6.354c0-.606-.233-.933-.748-.887l-15.177.887c-.56.047-.747.327-.747.933zm14.337.745c.093.42 0 .84-.42.888l-.7.14v10.264c-.608.327-1.168.514-1.635.514-.748 0-.935-.234-1.495-.933l-4.577-7.186v6.952L12.21 19s0 .84-1.168.84l-3.222.186c-.093-.186 0-.653.327-.746l.84-.233V9.854L7.822 9.76c-.094-.42.14-1.026.793-1.073l3.456-.233 4.764 7.279v-6.44l-1.215-.139c-.093-.514.28-.887.747-.933zM1.936 1.035l13.31-.98c1.634-.14 2.055-.047 3.082.7l4.249 2.986c.7.513.934.653.934 1.213v16.378c0 1.026-.373 1.634-1.68 1.726l-15.458.934c-.98.047-1.448-.093-1.962-.747l-3.129-4.06c-.56-.747-.793-1.306-.793-1.96V2.667c0-.839.374-1.54 1.447-1.632z"/></symbol><symbol id="b-supabase" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M11.9 1.036c-.015-.986-1.26-1.41-1.874-.637L.764 12.05C-.33 13.427.65 15.455 2.409 15.455h9.579l.113 7.51c.014.985 1.259 1.408 1.873.636l9.262-11.653c1.093-1.375.113-3.403-1.645-3.403h-9.642z"/></symbol><symbol id="b-vercel" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="m12 1.608 12 20.784H0Z"/></symbol><symbol id="i-AudioLines" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"></path><path d="M6 6v11"></path><path d="M10 3v18"></path><path d="M14 8v7"></path><path d="M18 5v13"></path><path d="M22 10v3"></path></symbol><symbol id="i-Layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></symbol><symbol id="i-MessagesSquare" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"></path></symbol><symbol id="i-GitMerge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M6 21V9a9 9 0 0 0 9 9"></path></symbol><symbol id="i-FlaskConical" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"></path><path d="M6.453 15h11.094"></path><path d="M8.5 2h7"></path></symbol><symbol id="i-Wrench" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"></path></symbol><symbol id="i-Users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><path d="M16 3.128a4 4 0 0 1 0 7.744"></path><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><circle cx="9" cy="7" r="4"></circle></symbol><symbol id="logo" viewBox="80 80 352 352" fill="#fff"><path d="M202 88H420L376 176H202A18 18 0 0 0 202 212H265L221 300H202A106 106 0 0 1 202 88Z"/> <path d="M202 88H420L376 176H202A18 18 0 0 0 202 212H265L221 300H202A106 106 0 0 1 202 88Z" transform="rotate(180 256 256)"/></symbol></svg>
+<header>
+  <a href="#top"><svg aria-hidden="true"><use href="#logo"/></svg>SubShell</a>
+  <nav aria-label="Main"><a href="#features">Features</a><a href="https://github.com/COPPSARY/subshell">GitHub</a></nav>
+  <a class="btn" href="#download" data-download><svg aria-hidden="true"><use href="#i-Download"/></svg><span>Download</span></a>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="beams" aria-hidden="true"><i style="--x:-4.1;--a:22%;--o:.3"></i><i style="--x:-3;--a:6%;--o:.6"></i><i style="--x:-1.9;--a:18%;--o:.9"></i><i style="--x:-.8;--a:2%;--o:1"></i><i style="--x:.3;--a:14%;--o:1"></i><i style="--x:1.4;--a:-2%;--o:.9"></i><i style="--x:2.5;--a:10%;--o:.6"></i><i style="--x:3.6;--a:-6%;--o:.3"></i></div>
+    <div class="wrap">
+      <h1>Describe it.<br>Get software that works.</h1>
+      <p>SubShell runs a team of AI agents that plan, build, test and fix your idea, then show you proof that it works.</p>
+      <div class="acts"><a class="btn" href="#download" data-download><svg aria-hidden="true"><use href="#i-Download"/></svg><span>Download</span></a><a class="btn quiet" href="https://github.com/COPPSARY/subshell"><svg aria-hidden="true"><use href="#b-github"/></svg>View on GitHub</a></div>
+
+      <div class="app" role="img" aria-label="Example of SubShell at work. Frontend and database agents are done, QA found a bug, and the backend agent is fixing it.">
+        <div class="goal"><svg aria-hidden="true"><use href="#i-Sparkles"/></svg><span>Let customers book a table and get a reminder the day before</span></div>
+        <div class="cols">
+          <ul>
+            <li><svg aria-hidden="true"><use href="#i-Network"/></svg><span>Architect</span><span>4 tasks planned</span></li>
+            <li><svg aria-hidden="true"><use href="#b-claude"/></svg><span>Frontend</span><span>Done</span></li>
+            <li><svg aria-hidden="true"><use href="#b-codex"/></svg><span>Database</span><span>Done</span></li>
+            <li class="on"><svg aria-hidden="true"><use href="#b-claude"/></svg><span>Backend</span><span>Fixing a bug</span></li>
+            <li><svg aria-hidden="true"><use href="#b-gemini"/></svg><span>QA</span><span>Will retest</span></li>
+          </ul>
+          <ul>
+            <li class="head"><svg aria-hidden="true"><use href="#i-BadgeCheck"/></svg><span>Proof</span></li>
+            <li><span class="ok"><svg aria-hidden="true"><use href="#i-CircleCheck"/></svg></span><span>Booking saves</span><span>Passed</span></li>
+            <li><span class="ok"><svg aria-hidden="true"><use href="#i-CircleCheck"/></svg></span><span>Full tables are blocked</span><span>Passed</span></li>
+            <li><span class="bad"><svg aria-hidden="true"><use href="#i-CircleX"/></svg></span><span>Reminder is sent</span><span>Failed</span></li>
+            <li><span class="wait"><svg aria-hidden="true"><use href="#i-CircleDashed"/></svg></span><span>Works on a phone</span><span>Not tested</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <ul class="works" aria-label="Works with">
+        <li>Works with</li>
+        <li><svg aria-hidden="true"><use href="#b-claude"/></svg>Claude Code</li><li><svg aria-hidden="true"><use href="#b-codex"/></svg>Codex</li><li><svg aria-hidden="true"><use href="#b-gemini"/></svg>Gemini</li><li><svg aria-hidden="true"><use href="#b-kiro"/></svg>Kiro</li><li><svg aria-hidden="true"><use href="#b-github"/></svg>GitHub</li><li><svg aria-hidden="true"><use href="#b-figma"/></svg>Figma</li><li><svg aria-hidden="true"><use href="#b-linear"/></svg>Linear</li><li><svg aria-hidden="true"><use href="#b-notion"/></svg>Notion</li><li><svg aria-hidden="true"><use href="#b-supabase"/></svg>Supabase</li><li><svg aria-hidden="true"><use href="#b-vercel"/></svg>Vercel</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="feats" id="features">
+    <div class="wrap">
+      <h2>From rough idea to proven result.</h2>
+      <div class="grid">
+        <article><svg aria-hidden="true"><use href="#i-AudioLines"/></svg><h3>Intent engine</h3><p>Type it, say it or sketch it. You get clear requirements and tests to edit.</p></article>
+        <article><svg aria-hidden="true"><use href="#i-Network"/></svg><h3>AI architect</h3><p>Reads your codebase, splits the work and gives each task to the right agent.</p></article>
+        <article><svg aria-hidden="true"><use href="#i-Layers"/></svg><h3>Parallel workers</h3><p>Frontend, backend and database agents build at once, each in its own worktree.</p></article>
+        <article><svg aria-hidden="true"><use href="#i-MessagesSquare"/></svg><h3>Coordination</h3><p>Agents share decisions, flag blockers and catch overlapping changes early.</p></article>
+        <article><svg aria-hidden="true"><use href="#i-GitMerge"/></svg><h3>Integration</h3><p>Finished work is combined, built and type-checked as one application.</p></article>
+        <article><svg aria-hidden="true"><use href="#i-FlaskConical"/></svg><h3>Independent QA</h3><p>A separate agent runs tests, uses your app in a browser and hunts edge cases.</p></article>
+        <article><svg aria-hidden="true"><use href="#i-Wrench"/></svg><h3>Self-repair</h3><p>Bugs go back to the agent responsible, then get retested until they pass or hit the retry limit.</p></article>
+        <article><svg aria-hidden="true"><use href="#i-BadgeCheck"/></svg><h3>Proof of completion</h3><p>Test results, screenshots, diffs and an honest list of what is left.</p></article>
+        <article><svg aria-hidden="true"><use href="#i-Users"/></svg><h3>All your accounts</h3><p>Connect several Claude, Codex and other accounts, and choose who does what.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="get" id="download">
+    <div class="wrap">
+      <h2>Bring your next idea.</h2>
+      <p data-state>The new release is almost here for Windows and Linux.</p>
+      <div class="acts" data-installers><a class="btn" href="https://github.com/COPPSARY/subshell"><svg aria-hidden="true"><use href="#b-github"/></svg>Follow on GitHub</a></div>
+    </div>
+  </section>
+</main>
+
+<footer><div class="wrap"><span><svg aria-hidden="true"><use href="#logo"/></svg>SubShell</span><a href="https://github.com/COPPSARY/subshell">GitHub</a><a href="https://github.com/COPPSARY/subshell/releases">Releases</a><a href="https://github.com/COPPSARY/subshell/blob/main/LICENSE">Apache 2.0</a></div></footer>
+
+<script>
+{
+  // Download buttons go live by themselves once a release newer than this one is published.
+  const previous = [0, 0, 2];
+  const numbers = (tag) => (tag.match(/\d+/g) || []).slice(0, 3).map(Number);
+  const newer = (tag) => { const next = numbers(tag); for (let i = 0; i < 3; i++) if ((next[i] || 0) !== previous[i]) return (next[i] || 0) > previous[i]; return false; };
+  const safe = (url) => url.startsWith("https://github.com/COPPSARY/subshell/releases/download/");
+  fetch("https://api.github.com/repos/COPPSARY/subshell/releases/latest")
+    .then((response) => response.ok ? response.json() : Promise.reject())
+    .then((release) => {
+      if (!newer(release.tag_name)) return;
+      const find = (end) => release.assets.map((asset) => asset.browser_download_url).find((url) => safe(url) && url.toLowerCase().endsWith(end));
+      const options = [["Windows", find(".exe")], ["Linux", find(".appimage")]].filter(([, url]) => url);
+      if (!options.length) return;
+      const agent = navigator.userAgent;
+      const system = /Windows/.test(agent) ? "Windows" : /Linux/.test(agent) && !/Android/.test(agent) ? "Linux" : "";
+      const mine = options.find(([name]) => name === system);
+      if (mine) for (const link of document.querySelectorAll("[data-download]")) { link.href = mine[1]; link.querySelector("span").textContent = `Download for ${mine[0]}`; }
+      document.querySelector("[data-state]").textContent = `Version ${numbers(release.tag_name).join(".")} is ready.`;
+      const list = document.querySelector("[data-installers]");
+      const icon = document.querySelector("[data-download] svg");
+      list.replaceChildren(...options.map(([name, url], index) => {
+        const link = document.createElement("a");
+        link.className = index ? "btn quiet" : "btn";
+        link.href = url;
+        link.append(icon.cloneNode(true), `Download for ${name}`);
+        return link;
+      }));
+    })
+    .catch(() => undefined);
+}
+</script>
+</body>
+</html>

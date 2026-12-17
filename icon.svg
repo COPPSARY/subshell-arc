@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="SubShell">
+  <rect x="12" y="12" width="488" height="488" rx="112" fill="#0b0b0d"/>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="none" stroke="#303237" stroke-width="8"/>
+  <g fill="#fff" transform="translate(256 256) scale(.86) translate(-256 -256)">
+    <path d="M202 88H420L376 176H202A18 18 0 0 0 202 212H265L221 300H202A106 106 0 0 1 202 88Z"/>
+    <path d="M202 88H420L376 176H202A18 18 0 0 0 202 212H265L221 300H202A106 106 0 0 1 202 88Z" transform="rotate(180 256 256)"/>
+  </g>
+</svg>
