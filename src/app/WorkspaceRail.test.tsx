@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { listRuns } from "../features/runs";
+import { listProjectRuns } from "../features/runs";
 import { listArchivedTasks, listTasks, updateTaskStatus } from "../features/tasks";
 import { WorkspaceRail } from "./WorkspaceRail";
 
-vi.mock("../features/runs", () => ({ listRuns: vi.fn() }));
+vi.mock("../features/runs", () => ({ listProjectRuns: vi.fn() }));
 vi.mock("../features/tasks", () => ({ listArchivedTasks: vi.fn(), listTasks: vi.fn(), updateTaskStatus: vi.fn() }));
 
 beforeEach(() => {
@@ -15,7 +15,7 @@ beforeEach(() => {
 it("lists task workspaces and opens their agent sessions", async () => {
   const task = { id: "task-1", projectId: "project-1", title: "Fix login", description: "", status: "active", baseBranch: "main", baseRevision: "abc", acceptanceCriteria: [], allowedPaths: [], validationCommands: [], decisions: [], updatedAt: "now" };
   vi.mocked(listTasks).mockResolvedValue([task]);
-  vi.mocked(listRuns).mockResolvedValue([{ id: "run-1", taskId: task.id, providerId: "codex", providerName: "Codex", instruction: "Fix login", status: "running", worktreePath: "/tmp/worktree", rawLogPath: null, contextPackPath: null, port: null, updatedAt: "now" }]);
+  vi.mocked(listProjectRuns).mockResolvedValue([{ id: "run-1", taskId: task.id, providerId: "codex", providerName: "Codex", instruction: "Fix login", status: "running", worktreePath: "/tmp/worktree", rawLogPath: null, contextPackPath: null, port: null, updatedAt: "now" }]);
   const select = vi.fn();
 
   render(<WorkspaceRail onSelect={select} project={{ id: "project-1", name: "Repo", path: "/tmp/repo", lastOpenedAt: "now", git: { isRepository: true, branch: "main", revision: "abc", dirty: false } }} />);
@@ -27,7 +27,7 @@ it("lists task workspaces and opens their agent sessions", async () => {
 it("marks only the selected run instead of also selecting its parent task", async () => {
   const task = { id: "task-1", projectId: "project-1", title: "Fix login", description: "", status: "working", baseBranch: "main", baseRevision: "abc", acceptanceCriteria: [], allowedPaths: [], validationCommands: [], decisions: [], updatedAt: "now" };
   vi.mocked(listTasks).mockResolvedValue([task]);
-  vi.mocked(listRuns).mockResolvedValue([{ id: "run-1", taskId: task.id, providerId: "codex", providerName: "Codex", instruction: "Fix login", status: "running", worktreePath: "/tmp/worktree", rawLogPath: null, contextPackPath: null, port: null, updatedAt: "now" }]);
+  vi.mocked(listProjectRuns).mockResolvedValue([{ id: "run-1", taskId: task.id, providerId: "codex", providerName: "Codex", instruction: "Fix login", status: "running", worktreePath: "/tmp/worktree", rawLogPath: null, contextPackPath: null, port: null, updatedAt: "now" }]);
 
   render(<WorkspaceRail onSelect={vi.fn()} project={{ id: "project-1", name: "Repo", path: "/tmp/repo", lastOpenedAt: "now", git: { isRepository: true, branch: "main", revision: "abc", dirty: false } }} selectedRunId="run-1" selectedTaskId="task-1" />);
 
@@ -40,7 +40,7 @@ it("marks only the selected run instead of also selecting its parent task", asyn
 it("archives a completed workspace even when its task status is stale", async () => {
   const task = { id: "task-1", projectId: "project-1", title: "Fix login", description: "", status: "working", baseBranch: "main", baseRevision: "abc", acceptanceCriteria: [], allowedPaths: [], validationCommands: [], decisions: [], updatedAt: "now" };
   vi.mocked(listTasks).mockResolvedValue([task]);
-  vi.mocked(listRuns).mockResolvedValue([{ id: "run-1", taskId: task.id, providerId: "codex", providerName: "Codex", instruction: "Fix login", status: "succeeded", worktreePath: "/tmp/worktree", rawLogPath: null, contextPackPath: null, port: null, updatedAt: "now" }]);
+  vi.mocked(listProjectRuns).mockResolvedValue([{ id: "run-1", taskId: task.id, providerId: "codex", providerName: "Codex", instruction: "Fix login", status: "succeeded", worktreePath: "/tmp/worktree", rawLogPath: null, contextPackPath: null, port: null, updatedAt: "now" }]);
   vi.mocked(updateTaskStatus).mockResolvedValue({ ...task, status: "archived" });
   const archived = vi.fn();
 

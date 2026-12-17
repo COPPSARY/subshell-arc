@@ -573,51 +573,31 @@ fn materialize(
     repository: &Path,
     base_revision: &str,
     runs: &[&review::RunSnapshot],
-    preview_id: &str,
+    _preview_id: &str,
     root: &Path,
     worktree: &Path,
 ) -> Result<(), CommandError> {
     let mut revisions = Vec::new();
-    let mut branches = Vec::new();
-    let result = (|| {
-        for (position, run) in runs.iter().enumerate() {
-            let patch = fs::read(&run.patch_path).map_err(io_error)?;
-            if format!("{:x}", sha2::Sha256::digest(&patch)) != run.patch_sha256 {
-                return Err(CommandError::new(
-                    "review_corrupt",
-                    "A stored review patch no longer matches its fingerprint",
-                ));
-            }
-            let branch = format!(
-                "subshell/preview/{}/{:02}",
-                preview_id
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric())
-                    .take(12)
-                    .collect::<String>(),
-                position + 1
-            );
-            let revision = git.create_snapshot_branch(
+    for (position, run) in runs.iter().enumerate() {
+        let patch = fs::read(&run.patch_path).map_err(io_error)?;
+        if format!("{:x}", sha2::Sha256::digest(&patch)) != run.patch_sha256 {
+            return Err(CommandError::new(
+                "review_corrupt",
+                "A stored review patch no longer matches its fingerprint",
+            ));
+        }
+        if !patch.is_empty() {
+            revisions.push(git.snapshot_commit(
                 repository,
                 base_revision,
                 &root.join(format!("snapshot-{position}")),
-                &branch,
                 &patch,
                 &format!("Preview: {}", run.title),
-            )?;
-            branches.push(branch);
-            revisions.push(revision);
-        }
-        git.prepare_integration(repository, base_revision, &revisions, worktree)?;
-        Ok(())
-    })();
-    let mut cleanup_error = None;
-    for branch in branches {
-        if let Err(error) = git.remove_branch(repository, &branch) {
-            cleanup_error.get_or_insert(error);
+            )?);
         }
     }
-    result.and_then(|()| cleanup_error.map_or(Ok(()), Err))
+    git.prepare_integration(repository, base_revision, &revisions, worktree)?;
+    Ok(())
 }
 
 fn child_environment(explicit: &[(String, String)]) -> Vec<(String, String)> {
@@ -824,6 +804,8 @@ fn start_static(
 }
 
 fn serve_static(mut stream: TcpStream, root: &Path) -> Result<(), std::io::Error> {
+    // Windows can inherit nonblocking mode from the polling listener.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut request = [0_u8; 8192];
     let mut count = 0;
@@ -1039,6 +1021,24 @@ mod tests {
         assert!(get("/%2e%2e/secret").starts_with("HTTP/1.1 404"));
         assert!(get("/.git").starts_with("HTTP/1.1 404"));
         server.stop();
+    }
+
+    #[test]
+    fn static_preview_waits_for_split_request_on_a_nonblocking_socket() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("index.html"), "split request").unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        server.set_nonblocking(true).unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        let serve = thread::spawn(move || serve_static(server, root.path()));
+        thread::sleep(Duration::from_millis(40));
+        client.write_all(b"Host: localhost\r\n\r\n").unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        serve.join().unwrap().unwrap();
+        assert!(response.contains("split request"));
     }
 
     #[test]

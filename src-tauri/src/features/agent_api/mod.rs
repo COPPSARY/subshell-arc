@@ -405,6 +405,7 @@ pub fn submit_plan(database: &Database, input: SubmitPlanInput) -> Result<String
         }
     }
     validate_dependencies(&assignments)?;
+    validate_scopes(&assignments)?;
     let mut connection = database.connect()?;
     let (task_id, project_id, role, status): (String, String, String, String) = connection
         .query_row(
@@ -1103,4 +1104,61 @@ mod tests {
             2
         );
     }
+}
+
+fn validate_scopes(assignments: &[PlanAssignment]) -> Result<(), CommandError> {
+    fn depends(a: &PlanAssignment, b: &PlanAssignment, all: &[PlanAssignment]) -> bool {
+        a.depends_on.iter().any(|d| {
+            all.iter()
+                .find(|p| p.title.trim().eq_ignore_ascii_case(d.trim()))
+                .is_some_and(|p| p.title == b.title || depends(p, b, all))
+        })
+    }
+    let writes = |a: &PlanAssignment| !matches!(a.role.as_str(), "research" | "reviewer");
+    for (index, a) in assignments.iter().enumerate() {
+        for b in &assignments[..index] {
+            if !writes(a) || !writes(b) || depends(a, b, assignments) || depends(b, a, assignments)
+            {
+                continue;
+            }
+            let paths = |p: &str| std::path::PathBuf::from(p.replace('\\', "/").to_lowercase());
+            if a.allowed_paths.is_empty()
+                || b.allowed_paths.is_empty()
+                || a.allowed_paths.iter().any(|x| {
+                    b.allowed_paths.iter().any(|y| {
+                        let (x, y) = (paths(x), paths(y));
+                        x.starts_with(&y)
+                            || y.starts_with(&x)
+                            || [x, y].iter().any(|v| {
+                                v.to_string_lossy().contains(['*', '?']) || v == Path::new(".")
+                            })
+                    })
+                })
+            {
+                return Err(CommandError::new(
+                    "plan_overlap",
+                    format!(
+                        "Give {} and {} disjoint paths or order them with dependsOn",
+                        a.title, b.title
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn parallel_writers_need_distinct_ownership() {
+    let item = |title: &str, path: &str| PlanAssignment {
+        title: title.into(),
+        instruction: "work".into(),
+        role: "executor".into(),
+        allowed_paths: vec![path.into()],
+        depends_on: vec![],
+    };
+    let mut plan = [item("ui", "src/ui"), item("other", "src/UI/file.ts")];
+    assert!(validate_scopes(&plan).is_err());
+    plan[1].depends_on.push("ui".into());
+    assert!(validate_scopes(&plan).is_ok());
 }

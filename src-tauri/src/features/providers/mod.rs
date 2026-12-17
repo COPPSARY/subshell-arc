@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::Arc,
 };
 
@@ -20,7 +20,7 @@ use crate::{
         database::Database,
         environment::RuntimePaths,
         keychain::{SecretStore, SystemSecretStore},
-        process::{ProcessNotice, ProcessSpec, ProcessSupervisor},
+        process::{ProcessNotice, ProcessSpec, ProcessSupervisor, command},
     },
 };
 
@@ -76,6 +76,17 @@ pub struct ResolvedProvider {
 }
 
 impl ResolvedProvider {
+    pub fn is_claude(&self) -> bool {
+        self.adapter
+            .is_some_and(|adapter| adapter.key() == "claude")
+    }
+    pub fn is_codex(&self) -> bool {
+        self.adapter.is_some_and(|adapter| adapter.key() == "codex")
+    }
+    pub fn executable(&self) -> &str {
+        &self.executable_path
+    }
+
     pub fn secret_environment_key(&self) -> Option<&'static str> {
         self.adapter.and_then(|adapter| adapter.secret_env_var())
     }
@@ -90,6 +101,48 @@ impl ResolvedProvider {
             .iter()
             .any(|argument| argument.contains("{sessionId}"))
             .then(|| Uuid::new_v4().to_string())
+    }
+
+    /// Only replace built-in interactive recipes. User-supplied arguments stay intact.
+    pub(crate) fn background_arguments(
+        &self,
+        role: &str,
+        session_id: Option<&str>,
+    ) -> Option<Vec<String>> {
+        let adapter = self.adapter?;
+        if self.prompt_mode != "argument" || self.arguments != adapter.launch_arguments() {
+            return None;
+        }
+        let read_only = matches!(role, "planner" | "research" | "reviewer");
+        let args = match adapter.key() {
+            "codex" => vec![
+                "exec",
+                "--json",
+                "--sandbox",
+                if read_only {
+                    "read-only"
+                } else {
+                    "workspace-write"
+                },
+                "-",
+            ],
+            "claude" => {
+                let mut args = vec![
+                    "--print",
+                    "--output-format",
+                    "json",
+                    "--session-id",
+                    session_id?,
+                ];
+                if read_only {
+                    args.extend(["--permission-mode", "plan"]);
+                }
+                args
+            }
+            "gemini" => vec!["--output-format", "json"],
+            _ => return None,
+        };
+        Some(args.into_iter().map(String::from).collect())
     }
 
     pub fn launch_command(
@@ -269,12 +322,160 @@ pub fn providers_reauthenticate(
     database: State<Database>,
     secrets: State<SystemSecretStore>,
 ) -> Result<GenericProfile, CommandError> {
-    reauthenticate(&database, &*secrets, &input.id, &input.secret)?;
+    let profile = get(&database, &input.id)?;
+    if profile.provider_type == "codex" && !profile.inherit_user_home {
+        use std::io::Write;
+        ensure_account_idle(&database, &input.id)?;
+        let scope = PathBuf::from(
+            profile
+                .config_source_path
+                .ok_or_else(|| CommandError::new("missing_profile", "No account directory"))?,
+        );
+        ensure_codex_keyring_config(&scope)?;
+        let mut child = command(profile.executable_path)
+            .args(codex_auth_arguments(&["login", "--with-api-key"]))
+            .env_clear()
+            .envs(codex_auth_environment(&scope))
+            .current_dir(&scope)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(io_error)?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.secret.trim().as_bytes())
+            .map_err(io_error)?;
+        if !child.wait().map_err(io_error)?.success() {
+            return Err(CommandError::new(
+                "login_failed",
+                "Codex could not sign in with that API key",
+            ));
+        }
+        update_auth_status(&database, &input.id, true)?;
+    } else {
+        reauthenticate(&database, &*secrets, &input.id, input.secret.trim())?;
+    }
     get(&database, &input.id)
 }
 #[tauri::command]
 pub fn providers_list(database: State<Database>) -> Result<Page<GenericProfile>, CommandError> {
     Ok(Page::first(list(&database)?))
+}
+
+/// Use only the installed adapter's own status probe. Never read, copy or log its credentials.
+fn probe_login(
+    executable: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+) -> Result<bool, CommandError> {
+    use std::time::{Duration, Instant};
+    let mut process = command(executable)
+        .args(args)
+        .env_clear()
+        .envs(env.iter().cloned())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(io_error)?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = process.try_wait().map_err(io_error)? {
+            return Ok(status.success());
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            let _ = process.kill();
+            let _ = process.wait();
+            return Err(CommandError::new(
+                "login_timeout",
+                "The CLI did not respond. Check its login and try again.",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+}
+
+#[tauri::command]
+pub async fn providers_connect(
+    key: String,
+    database: State<'_, Database>,
+    paths: State<'_, RuntimePaths>,
+) -> Result<GenericProfile, CommandError> {
+    let (db, paths) = (database.inner().clone(), paths.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let adapter = adapters::by_key(&key)
+            .ok_or_else(|| CommandError::new("unknown_provider", "Unsupported provider"))?;
+        let installed = detect(&db)?
+            .into_iter()
+            .find(|p| p.key == key)
+            .ok_or_else(|| CommandError::new("missing_cli", "Install the CLI first"))?;
+        let mut environment = codex_auth_environment(&paths.data_dir);
+        environment.retain(|(k, _)| k != "CODEX_HOME");
+        if let Some(name) = adapter.config_root_env_var()
+            && let Ok(value) = env::var(name)
+        {
+            environment.push((name.into(), value));
+        }
+        if key != "gemini"
+            && !probe_login(
+                Path::new(&installed.executable_path),
+                adapter.auth_probe_arguments(),
+                &environment,
+            )?
+        {
+            return Err(CommandError::new(
+                "login_required",
+                format!(
+                    "No active {} login found. Sign in with the CLI or add a separate account.",
+                    installed.display_name
+                ),
+            ));
+        }
+        if let Some(existing) = list(&db)?.into_iter().find(|p| {
+            p.inherit_user_home
+                && p.provider_type == key
+                && p.executable_path == installed.executable_path
+        }) {
+            update_auth_status(&db, &existing.id, true)?;
+            return get(&db, &existing.id);
+        }
+        let id = Uuid::new_v4().to_string();
+        save(
+            &GenericProfile {
+                id: id.clone(),
+                display_name: installed.display_name.into(),
+                provider_type: key,
+                status: "active".into(),
+                executable_path: installed.executable_path,
+                arguments: installed.arguments,
+                resume_arguments: installed.resume_arguments,
+                prompt_mode: installed.prompt_mode.into(),
+                config_root_env_var: installed.config_root_env_var.map(str::to_string),
+                config_source_path: None,
+                inherit_user_home: true,
+            },
+            &db,
+            &paths,
+        )?;
+        get(&db, &id)
+    })
+    .await
+    .map_err(|e| CommandError::new("connect_failed", e.to_string()))?
+}
+
+#[test]
+fn connection_requires_a_successful_status_probe() {
+    let (exe, flag) = if cfg!(windows) {
+        ("cmd.exe", "/c")
+    } else {
+        ("/bin/sh", "-c")
+    };
+    let env = codex_auth_environment(Path::new("."));
+    assert!(probe_login(Path::new(exe), &[flag, "exit 0"], &env).unwrap());
+    assert!(!probe_login(Path::new(exe), &[flag, "exit 1"], &env).unwrap());
 }
 
 #[tauri::command]
@@ -347,7 +548,9 @@ pub(crate) fn save(
             .into_owned()
     });
     fs::create_dir_all(&scope).map_err(io_error)?;
-    let initial_status = if profile.provider_type == "codex" && !profile.inherit_user_home {
+    let initial_status = if matches!(profile.provider_type.as_str(), "codex" | "claude")
+        && !profile.inherit_user_home
+    {
         "needs_reauth"
     } else {
         "active"
@@ -509,7 +712,7 @@ pub(crate) fn list(database: &Database) -> Result<Vec<GenericProfile>, CommandEr
         .map_err(Into::into)
 }
 
-fn reauthenticate(
+pub(crate) fn reauthenticate(
     database: &Database,
     secrets: &dyn SecretStore,
     account_id: &str,
@@ -841,7 +1044,7 @@ fn codex_command(
     scope: &Path,
     arguments: &[&str],
 ) -> Result<std::process::ExitStatus, CommandError> {
-    let mut command = Command::new(executable);
+    let mut command = command(executable);
     command
         .args(codex_auth_arguments(arguments))
         .current_dir(scope)
@@ -856,7 +1059,7 @@ fn codex_command(
 }
 
 fn codex_login_is_valid(executable: &str, scope: &Path, environment: &[(String, String)]) -> bool {
-    let mut command = Command::new(executable);
+    let mut command = command(executable);
     command
         .args(codex_auth_arguments(&["login", "status"]))
         .current_dir(scope)
@@ -919,11 +1122,14 @@ fn detect(database: &Database) -> Result<Vec<DetectedProvider>, CommandError> {
         .collect())
 }
 
-fn find_executable(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_executable(name: &str) -> Option<PathBuf> {
     let mut directories = env::var_os("PATH")
         .map(|path| env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default();
-    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+    {
         directories.extend([
             home.join(".local/bin"),
             home.join(".cargo/bin"),
@@ -931,11 +1137,18 @@ fn find_executable(name: &str) -> Option<PathBuf> {
             home.join(".bun/bin"),
         ]);
     }
-    directories.sort();
-    directories.dedup();
+    directories.retain(|path| path.is_absolute());
     for directory in directories {
+        #[cfg(windows)]
+        if name == "codex" && cfg!(target_arch = "x86_64") {
+            // npm also installs a Unix shell shim named "codex". ConPTY needs the native executable.
+            let binary=directory.join("node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe");
+            if binary.is_file() {
+                return Some(binary);
+            }
+        }
         let candidate = directory.join(name);
-        if is_executable(&candidate) {
+        if !cfg!(windows) && is_executable(&candidate) {
             return candidate.canonicalize().ok();
         }
         #[cfg(windows)]
@@ -945,7 +1158,7 @@ fn find_executable(name: &str) -> Option<PathBuf> {
         {
             let candidate = directory.join(format!("{name}{extension}"));
             if is_executable(&candidate) {
-                return candidate.canonicalize().ok();
+                return Some(candidate);
             }
         }
     }
@@ -1022,6 +1235,46 @@ mod tests {
         assert_eq!(adapters::CODEX.resume_arguments(), ["resume", "--last"]);
         assert_eq!(adapters::KIRO.launch_arguments(), ["chat", "{prompt}"]);
         assert_eq!(adapters::GEMINI.launch_arguments(), ["-i", "{prompt}"]);
+    }
+
+    #[test]
+    fn background_recipes_keep_prompts_off_the_command_line_and_preserve_custom_profiles() {
+        let mut provider = ResolvedProvider {
+            id: "account".into(),
+            executable_path: "fixture".into(),
+            arguments: vec!["{prompt}".into()],
+            resume_arguments: vec![],
+            prompt_mode: "argument".into(),
+            config_root_env_var: None,
+            config_source_path: None,
+            inherit_user_home: true,
+            adapter: adapters::by_key("codex"),
+        };
+        assert_eq!(
+            provider.background_arguments("planner", None).unwrap(),
+            ["exec", "--json", "--sandbox", "read-only", "-"]
+        );
+        assert_eq!(
+            provider.background_arguments("executor", None).unwrap()[3],
+            "workspace-write"
+        );
+        provider.arguments.insert(0, "--custom".into());
+        assert!(provider.background_arguments("planner", None).is_none());
+        for key in ["claude", "gemini"] {
+            provider.adapter = adapters::by_key(key);
+            provider.arguments = provider
+                .adapter
+                .unwrap()
+                .launch_arguments()
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            let args = provider
+                .background_arguments("planner", Some("fixture"))
+                .unwrap();
+            assert!(args.contains(&"json".to_string()));
+            assert!(!args.contains(&"{prompt}".to_string()));
+        }
     }
 
     #[test]
@@ -1123,6 +1376,18 @@ mod tests {
             )
             .unwrap();
         let secrets = MemorySecretStore::default();
+        let second = GenericProfile {
+            id: "other".into(),
+            display_name: "Private".into(),
+            ..profile.clone()
+        };
+        save(&second, &database, &paths).unwrap();
+        assert_eq!(get(&database, "other").unwrap().status, "needs_reauth");
+        reauthenticate(&database, &secrets, "other", "different-marker").unwrap();
+        assert_ne!(
+            get(&database, "other").unwrap().config_source_path,
+            get(&database, "account").unwrap().config_source_path
+        );
         reauthenticate(&database, &secrets, "account", "secret-marker").unwrap();
         assert_eq!(
             secrets.get("account").unwrap(),
@@ -1149,6 +1414,10 @@ mod tests {
         drop(connection);
         remove(&database, &secrets, "account").unwrap();
         assert_eq!(secrets.get("account").unwrap(), None);
+        assert_eq!(
+            secrets.get("other").unwrap(),
+            Some(b"different-marker".to_vec())
+        );
         assert_eq!(
             get(&database, "account").unwrap_err().code,
             "provider_not_found"

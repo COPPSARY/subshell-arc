@@ -1,13 +1,13 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { listContextSources, previewContext } from "../context";
-import { createProvider, detectProviders, listProviders } from "../providers";
+import { connectProvider, detectProviders, listProviders } from "../providers";
 import { listAgentTemplates, listEnvironmentProfiles } from "../workspace";
 import { approveTaskPlan, completeRun, getTaskPlan, listRuns, previewRunEnvironment, readRunDiff, rejectTaskPlan, resumeRun, startRuns } from "./api";
 import { RunWorkspace } from "./RunWorkspace";
 
 vi.mock("../context", () => ({ listContextSources: vi.fn(), previewContext: vi.fn() }));
-vi.mock("../providers", () => ({ createProvider: vi.fn(), detectProviders: vi.fn(), listProviders: vi.fn(), ProviderIcon: ({ name }: { name: string }) => <span>{name}</span> }));
+vi.mock("../providers", () => ({ connectProvider: vi.fn(), detectProviders: vi.fn(), listProviders: vi.fn(), ProviderIcon: ({ name }: { name: string }) => <span>{name}</span> }));
 vi.mock("../review", () => ({ ReviewView: () => <div>Combined review</div> }));
 vi.mock("../workspace", () => ({
   applyEnvironmentProfile: vi.fn(),
@@ -75,6 +75,19 @@ it("applies a reusable agent template to a new assignment", async () => {
   await waitFor(() => expect(startRuns).toHaveBeenCalledWith("task", [expect.objectContaining({ unitLimit: 80 })], expect.any(Function)));
 });
 
+it("keeps a background planner on Overview without mounting a terminal", async () => {
+  const consumed = vi.fn();
+  const plannerInstruction = "Inspect this goal and repository, then submit a bounded parallel plan through SubShell. Do not edit files in the planner Run.";
+  const planner = { background: true, id: "run-1", taskId: "task", providerId: "p1", providerName: "Stand-in", instruction: plannerInstruction, role: "planner", status: "running", worktreePath: "/tmp/worktree", rawLogPath: "/tmp/log", contextPackPath: "/tmp/context", canResume: true, port: 4100, updatedAt: "now" };
+  vi.mocked(startRuns).mockResolvedValue([planner]);
+  render(<RunWorkspace autoStart onAutoStartConsumed={consumed} project={{ id: "project", name: "Repo", path: "/tmp/repo", lastOpenedAt: "now", git: { isRepository: true, branch: "main", revision: "abc", dirty: false } }} task={{ id: "task", projectId: "project", title: "Fix", description: "Fix the bug", status: "task", baseBranch: "main", baseRevision: "abc", acceptanceCriteria: [], allowedPaths: [], validationCommands: [], decisions: [], updatedAt: "now" }} />);
+  await waitFor(() => expect(startRuns).toHaveBeenCalled());
+  expect(await screen.findByText("Planning your change")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "View run log" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  expect(terminalView.renders).toBe(0);
+});
+
 it("turns a quick goal into a context-backed run automatically", async () => {
   const consumed = vi.fn();
   const plannerInstruction = "Inspect this goal and repository, then submit a bounded parallel plan through SubShell. Do not edit files in the planner Run.";
@@ -112,10 +125,10 @@ it("turns a quick goal into a context-backed run automatically", async () => {
 it("automatically uses an installed CLI for the first prompt", async () => {
   vi.mocked(listProviders).mockResolvedValue([]);
   vi.mocked(detectProviders).mockResolvedValue([{ key: "codex", displayName: "Codex", executablePath: "/usr/bin/codex", arguments: ["{prompt}"], resumeArguments: ["resume", "--last"], promptMode: "argument", configRootEnvVar: "CODEX_HOME", authProbeArguments: ["login", "status"], capabilities: { nativeSkills: false, reportsUsage: false, interactiveInput: true }, isConfigured: false }]);
-  vi.mocked(createProvider).mockResolvedValue({ id: "p2", displayName: "Codex", executablePath: "/usr/bin/codex", arguments: ["{prompt}"], promptMode: "argument", configRootEnvVar: "CODEX_HOME", configSourcePath: null, inheritUserHome: true });
+  vi.mocked(connectProvider).mockResolvedValue({ id: "p2", displayName: "Codex", executablePath: "/usr/bin/codex", arguments: ["{prompt}"], promptMode: "argument", configRootEnvVar: "CODEX_HOME", configSourcePath: null, inheritUserHome: true });
   vi.mocked(startRuns).mockResolvedValue([]);
   render(<RunWorkspace autoStart project={{ id: "project", name: "Repo", path: "/tmp/repo", lastOpenedAt: "now", git: { isRepository: true, branch: "main", revision: "abc", dirty: false } }} task={{ id: "task", projectId: "project", title: "Fix", description: "Fix it", status: "task", baseBranch: "main", baseRevision: "abc", acceptanceCriteria: [], allowedPaths: [], validationCommands: [], decisions: [], updatedAt: "now" }} />);
-  await waitFor(() => expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({ executablePath: "/usr/bin/codex", providerType: "codex", configRootEnvVar: "CODEX_HOME", inheritUserHome: true })));
+  await waitFor(() => expect(connectProvider).toHaveBeenCalledWith("codex"));
   await waitFor(() => expect(startRuns).toHaveBeenCalledWith("task", [expect.objectContaining({ providerId: "p2" })], expect.any(Function)));
 });
 

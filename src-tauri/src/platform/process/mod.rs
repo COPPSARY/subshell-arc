@@ -3,7 +3,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Command,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -15,6 +15,36 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use serde::Serialize;
 
 use crate::contracts::CommandError;
+
+/// Starts helper programs without flashing a console window in packaged Windows builds.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
+/// Stops a helper and everything it started. Package runners such as npx launch child processes.
+pub fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    let _ = command("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    #[cfg(unix)]
+    let _ = command("kill")
+        .args(["-9", "--", &format!("-{}", child.id())])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
 
 pub struct ProcessSpec {
     pub executable: String,
@@ -33,9 +63,13 @@ pub enum ProcessNotice {
     Exited { success: bool, exit_code: u32 },
 }
 
-struct Handle {
+struct Terminal {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
+}
+
+struct Handle {
+    terminal: Option<Terminal>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     process_id: Option<u32>,
 }
@@ -59,18 +93,21 @@ impl ProcessSupervisor {
         let Ok(process_id) = identity.parse::<u32>() else {
             return false;
         };
+        if process_id == std::process::id() {
+            return true;
+        }
         #[cfg(unix)]
         {
-            Command::new("kill")
+            command("kill")
                 .args(["-0", &process_id.to_string()])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .status()
                 .is_ok_and(|status| status.success())
         }
         #[cfg(windows)]
         {
-            Command::new("tasklist")
+            command("tasklist")
                 .args(["/FI", &format!("PID eq {process_id}"), "/NH"])
                 .output()
                 .is_ok_and(|output| {
@@ -97,24 +134,12 @@ impl ProcessSupervisor {
                 resident_bytes: None,
             };
         };
-        let metrics = Command::new("ps")
-            .args(["-o", "%cpu=,rss=", "-p", &process_id.to_string()])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-            .and_then(|output| {
-                let mut fields = output.split_whitespace();
-                Some((
-                    fields.next()?.parse().ok(),
-                    fields.next()?.parse::<u64>().ok().map(|value| value * 1024),
-                ))
-            });
+        let (cpu_percent, resident_bytes) = measure(process_id);
         ProcessUsage {
             active: true,
             process_id: Some(process_id),
-            cpu_percent: metrics.as_ref().and_then(|metrics| metrics.0),
-            resident_bytes: metrics.and_then(|metrics| metrics.1),
+            cpu_percent,
+            resident_bytes,
         }
     }
 
@@ -131,6 +156,24 @@ impl ProcessSupervisor {
         spec: ProcessSpec,
         sink: Arc<dyn Fn(ProcessNotice) + Send + Sync>,
     ) -> Result<Option<u32>, CommandError> {
+        self.launch_mode(run_id, spec, sink, false)
+    }
+
+    pub fn is_background(&self, id: &str) -> bool {
+        self.handles
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .is_some_and(|handle| handle.terminal.is_none())
+    }
+
+    pub fn launch_mode(
+        &self,
+        run_id: String,
+        spec: ProcessSpec,
+        sink: Arc<dyn Fn(ProcessNotice) + Send + Sync>,
+        background: bool,
+    ) -> Result<Option<u32>, CommandError> {
         if let Some(parent) = spec.log_path.parent() {
             fs::create_dir_all(parent).map_err(io_error)?;
         }
@@ -141,30 +184,64 @@ impl ProcessSupervisor {
             .map_err(io_error)?;
         let initial_cursor = log_file.metadata().map_err(io_error)?.len();
         let log = Arc::new(Mutex::new(log_file));
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(process_error)?;
-        let mut command = CommandBuilder::new(&spec.executable);
-        command.args(&spec.arguments);
-        command.cwd(&spec.cwd);
-        command.env_clear();
-        for (key, value) in &spec.environment {
-            command.env(key, value);
+        let mut child: Box<dyn portable_pty::Child + Send + Sync>;
+        let mut reader: Box<dyn Read + Send>;
+        let terminal;
+        let mut input_thread = None;
+        if background {
+            // One pipe preserves ordering and the same streaming redaction as terminal runs.
+            let (output, write) = std::io::pipe().map_err(io_error)?;
+            let mut command = command(&spec.executable);
+            command
+                .args(&spec.arguments)
+                .current_dir(&spec.cwd)
+                .env_clear()
+                .envs(spec.environment)
+                .stdin(std::process::Stdio::piped())
+                .stdout(write.try_clone().map_err(io_error)?)
+                .stderr(write);
+            let mut process = command.spawn().map_err(io_error)?;
+            let mut stdin = process.stdin.take().expect("piped stdin");
+            // Drain output concurrently with potentially large contexts. EOF starts the turn.
+            input_thread = Some(thread::spawn(move || {
+                stdin.write_all(&spec.stdin.unwrap_or_default())
+            }));
+            child = Box::new(process);
+            reader = Box::new(output);
+            terminal = None;
+        } else {
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(process_error)?;
+            let mut command = CommandBuilder::new(&spec.executable);
+            command.args(&spec.arguments);
+            command.cwd(&spec.cwd);
+            command.env_clear();
+            for (key, value) in &spec.environment {
+                command.env(key, value);
+            }
+            child = pair.slave.spawn_command(command).map_err(process_error)?;
+            drop(pair.slave);
+            reader = pair.master.try_clone_reader().map_err(process_error)?;
+            let mut writer = pair.master.take_writer().map_err(process_error)?;
+            // portable-pty requests an initial cursor position even without an attached terminal.
+            #[cfg(windows)]
+            writer.write_all(b"\x1b[1;1R").map_err(io_error)?;
+            if let Some(input) = spec.stdin {
+                writer.write_all(&input).map_err(io_error)?;
+                writer.flush().map_err(io_error)?;
+            }
+            terminal = Some(Terminal {
+                master: pair.master,
+                writer,
+            });
         }
-        let mut child = pair.slave.spawn_command(command).map_err(process_error)?;
-        drop(pair.slave);
         let process_id = child.process_id();
-        let mut reader = pair.master.try_clone_reader().map_err(process_error)?;
-        let mut writer = pair.master.take_writer().map_err(process_error)?;
-        if let Some(input) = spec.stdin {
-            writer.write_all(&input).map_err(io_error)?;
-            writer.flush().map_err(io_error)?;
-        }
         let killer = child.clone_killer();
         self.handles
             .lock()
@@ -172,8 +249,7 @@ impl ProcessSupervisor {
             .insert(
                 run_id.clone(),
                 Handle {
-                    master: pair.master,
-                    writer,
+                    terminal,
                     killer,
                     process_id,
                 },
@@ -215,14 +291,17 @@ impl ProcessSupervisor {
         let handles = self.handles.clone();
         thread::spawn(move || {
             let status = child.wait();
-            let _ = reader_thread.join();
-            handles
+            // ConPTY signals EOF only after its master is closed.
+            let handle = handles
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&run_id);
+            drop(handle);
+            let _ = reader_thread.join();
+            let sent = input_thread.is_none_or(|t| matches!(t.join(), Ok(Ok(()))));
             match status {
                 Ok(status) => sink(ProcessNotice::Exited {
-                    success: status.success(),
+                    success: sent && status.success(),
                     exit_code: status.exit_code(),
                 }),
                 Err(_) => sink(ProcessNotice::Exited {
@@ -238,6 +317,10 @@ impl ProcessSupervisor {
         let handle = handles
             .get_mut(run_id)
             .ok_or_else(|| CommandError::new("run_not_active", "Run is no longer active"))?;
+        let handle = handle
+            .terminal
+            .as_mut()
+            .ok_or_else(|| process_error("Background runs have no terminal input"))?;
         handle.writer.write_all(bytes).map_err(io_error)?;
         handle.writer.flush().map_err(io_error)
     }
@@ -246,6 +329,9 @@ impl ProcessSupervisor {
         let handle = handles
             .get(run_id)
             .ok_or_else(|| CommandError::new("run_not_active", "Run is no longer active"))?;
+        let Some(handle) = &handle.terminal else {
+            return Ok(());
+        };
         handle
             .master
             .resize(PtySize {
@@ -261,8 +347,66 @@ impl ProcessSupervisor {
         let handle = handles
             .get_mut(run_id)
             .ok_or_else(|| CommandError::new("run_not_active", "Run is no longer active"))?;
-        handle.killer.kill().map_err(io_error)
+        let result = handle.killer.kill().map_err(io_error);
+        // portable-pty 0.9's cloned Windows killer inverts TerminateProcess's return value.
+        #[cfg(windows)]
+        {
+            drop(handles);
+            for _ in 0..50 {
+                if !self.is_active(run_id) {
+                    return Ok(());
+                }
+                thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result.and_then(|_| Err(process_error("Agent is still running")))
+        }
+        #[cfg(not(windows))]
+        result
     }
+}
+
+#[cfg(unix)]
+fn measure(process_id: u32) -> (Option<f32>, Option<u64>) {
+    command("ps")
+        .args(["-o", "%cpu=,rss=", "-p", &process_id.to_string()])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map_or((None, None), |output| {
+            let mut fields = output.split_whitespace();
+            let cpu = fields.next().and_then(|value| value.parse().ok());
+            let memory = fields.next().and_then(|value| value.parse::<u64>().ok());
+            (cpu, memory.map(|value| value * 1024))
+        })
+}
+
+// Windows has no inexpensive one-shot CPU sample, so only memory is reported there.
+#[cfg(windows)]
+fn measure(process_id: u32) -> (Option<f32>, Option<u64>) {
+    let memory = command("tasklist")
+        .args(["/FI", &format!("PID eq {process_id}"), "/FO", "CSV", "/NH"])
+        .output()
+        .ok()
+        .and_then(|output| tasklist_memory(&String::from_utf8_lossy(&output.stdout)));
+    (None, memory)
+}
+
+#[cfg(any(windows, test))]
+fn tasklist_memory(output: &str) -> Option<u64> {
+    let field = output.trim().strip_suffix('"')?.rsplit("\",\"").next()?;
+    let digits: String = field.chars().filter(char::is_ascii_digit).collect();
+    digits.parse::<u64>().ok().map(|value| value * 1024)
+}
+
+#[cfg(test)]
+#[test]
+fn reads_memory_from_a_localized_tasklist_row() {
+    assert_eq!(
+        tasklist_memory("\"node.exe\",\"42\",\"Console\",\"1\",\"12,345 K\"\r\n"),
+        Some(12_345 * 1024)
+    );
+    assert_eq!(tasklist_memory("INFO: No tasks are running"), None);
 }
 
 struct Redactor {
@@ -346,7 +490,7 @@ fn io_error(error: std::io::Error) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::PermissionsExt, sync::mpsc, time::Duration};
+    use std::{sync::mpsc, time::Duration};
     use tempfile::tempdir;
     #[test]
     fn reads_only_the_latest_log_bytes_for_terminal_restore() {
@@ -367,15 +511,67 @@ mod tests {
     }
 
     #[test]
+    fn background_run_closes_stdin_and_redacts_output_without_a_terminal() {
+        let dir = tempdir().unwrap();
+        let (program, args) = if cfg!(windows) {
+            (
+                "powershell.exe",
+                vec![
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "[Console]::Write([Console]::In.ReadToEnd()); [Console]::Error.Write('done')",
+                ],
+            )
+        } else {
+            ("sh", vec!["-c", "cat; printf done >&2"])
+        };
+        let log = dir.path().join("agent.log");
+        let (tx, rx) = mpsc::channel();
+        let supervisor = ProcessSupervisor::default();
+        supervisor
+            .launch_mode(
+                "background".into(),
+                ProcessSpec {
+                    executable: program.into(),
+                    arguments: args.into_iter().map(String::from).collect(),
+                    cwd: dir.path().into(),
+                    environment: std::env::vars()
+                        .filter(|(k, _)| {
+                            matches!(
+                                k.to_ascii_uppercase().as_str(),
+                                "PATH" | "SYSTEMROOT" | "WINDIR" | "TEMP" | "TMP"
+                            )
+                        })
+                        .collect(),
+                    log_path: log.clone(),
+                    stdin: Some(format!("{}secret-marker\n", "x".repeat(80000)).into_bytes()),
+                    redactions: vec![b"secret-marker".to_vec()],
+                },
+                Arc::new(move |notice| {
+                    if let ProcessNotice::Exited { success, .. } = notice {
+                        tx.send(success).unwrap();
+                    }
+                }),
+                true,
+            )
+            .unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(15)).unwrap());
+        let output = fs::read_to_string(log).unwrap();
+        assert!(output.starts_with(&"x".repeat(80000)));
+        assert!(!output.contains("secret-marker"));
+        assert!(output.ends_with("done"));
+        assert!(!supervisor.is_active("background"));
+    }
+
+    #[test]
     fn streams_logs_and_reaps_a_stand_in() {
         let dir = tempdir().unwrap();
-        let script = dir.path().join("agent");
-        fs::write(
-            &script,
-            "#!/bin/sh\nprintf 'first\\n'\nsleep 0.05\nprintf 'second\\n'\n",
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let (program, args) = if cfg!(windows) {
+            ("cmd.exe", vec!["/d", "/c", "echo second"])
+        } else {
+            ("sh", vec!["-c", "echo second"])
+        };
         let log = dir.path().join("out.log");
         let supervisor = ProcessSupervisor::default();
         let (tx, rx) = mpsc::channel();
@@ -383,8 +579,8 @@ mod tests {
             .launch(
                 "r".into(),
                 ProcessSpec {
-                    executable: script.to_string_lossy().into(),
-                    arguments: vec![],
+                    executable: program.into(),
+                    arguments: args.iter().map(|a| a.to_string()).collect(),
                     cwd: dir.path().into(),
                     environment: vec![("PATH".into(), std::env::var("PATH").unwrap())],
                     log_path: log.clone(),
@@ -396,17 +592,14 @@ mod tests {
                 }),
             )
             .unwrap();
-        let mut exited = false;
-        for _ in 0..4 {
-            if matches!(
-                rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                ProcessNotice::Exited { success: true, .. }
-            ) {
-                exited = true;
+        loop {
+            if let ProcessNotice::Exited { success, .. } =
+                rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            {
+                assert!(success);
                 break;
             }
         }
-        assert!(exited);
         assert!(
             String::from_utf8(fs::read(log).unwrap())
                 .unwrap()
@@ -417,9 +610,11 @@ mod tests {
     #[test]
     fn appends_output_when_a_session_is_resumed() {
         let dir = tempdir().unwrap();
-        let script = dir.path().join("agent");
-        fs::write(&script, "#!/bin/sh\nprintf 'turn\\n'\n").unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let (program, args) = if cfg!(windows) {
+            ("cmd.exe", vec!["/d", "/c", "echo turn"])
+        } else {
+            ("sh", vec!["-c", "echo turn"])
+        };
         let log = dir.path().join("out.log");
         let supervisor = ProcessSupervisor::default();
         for _ in 0..2 {
@@ -428,8 +623,8 @@ mod tests {
                 .launch(
                     "r".into(),
                     ProcessSpec {
-                        executable: script.to_string_lossy().into(),
-                        arguments: vec![],
+                        executable: program.into(),
+                        arguments: args.iter().map(|a| a.to_string()).collect(),
                         cwd: dir.path().into(),
                         environment: vec![("PATH".into(), std::env::var("PATH").unwrap())],
                         log_path: log.clone(),

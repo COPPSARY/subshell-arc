@@ -1,3 +1,4 @@
+export { useGoalDrafts } from "./drafts";
 export { ProjectsView } from "./ProjectsView";
 export { listProjects, restoreProject } from "./api";
-export type { Project } from "./model";
+export type { GoalSpec, Project } from "./model";

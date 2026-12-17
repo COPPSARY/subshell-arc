@@ -2,7 +2,7 @@
 
 # SubShell
 
-**The desktop workspace that coordinates your AI coding agents.**
+**Plan a change, run coding agents in isolated worktrees, and verify their combined result.**
 
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white)
@@ -19,7 +19,7 @@ AI coding CLIs can work in separate Git worktrees and still duplicate effort, co
 It is more than a terminal multiplexer: SubShell isolates each run, packages focused context, routes your attention to blocked work, and brings every agent's exact changes into one human-controlled review and merge flow.
 
 ```text
-Plan → Assign → Run → Observe → Review → Merge
+Plan → Assign → Build → Verify → Repair → Approve → Merge
 ```
 
 ## Install
@@ -69,21 +69,21 @@ SUBSHELL_DATA_DIR=/tmp/subshell-my-feature npm run tauri dev
 
 ## Core Workflow
 
-1. Open a Git repository from **Projects**, then enter a goal.
-2. Preview the planner's context and isolated environment before starting it.
-3. Approve the proposed assignments; ready agents run in separate worktrees with separate provider config roots and localhost ports.
-4. Follow output in **Tasks**, approvals and failures in **Timeline**, and share a previewed summary, file, or output excerpt between live agents when needed.
-5. Finish the runs, inspect the exact combined diff and conflict evidence, optionally launch the combined app preview, then approve and merge the immutable review snapshot.
+1. Open **Providers** and select **Connect** to reuse an installed CLI’s existing login and home settings. Claude Code, Codex and Kiro use status probes. Gemini’s version probe cannot verify login. You can also configure a custom CLI.
+2. Open a Git repository in **Projects**. Enter a goal and choose a planner. **Specification** opens editable fields and splits multiline briefs with headings such as “Acceptance criteria” and “Test scenarios”. Enter trusted shell checks separately, one per line. Include dependency setup for fresh worktrees. Pasted prose never becomes executable commands automatically.
+3. **Start agent** launches the planner. Inspect the plan, worker boundaries and dependencies. Choose accounts per assignment or leave **Automatic** to rotate through active accounts starting with the planner. Approve the plan to start the workers. Each gets its own worktree. Dependencies control order. Workers must inspect sibling results for upstream changes.
+4. Inspect the agent patches in **Review**. **Run checks** assembles the patches in a detached worktree and runs the configured commands there. These are real local processes with access to the machine. Inspect changes before running them. Each check has a five-minute time limit. Keep sensitive data out of commands and output.
+5. Opt in to **Auto-repair** for up to two attempts per request. A failed check routes to the only writer or the writer whose changed file appears in the output. Ambiguous ownership, blocked checks, missing tests and unchanged repairs stop automatic retries. Interactive CLIs may need a response or a manual finish. Review the new diff before approval.
+6. Approve the immutable snapshot and merge locally. Configured checks must pass before approval and run again before publication. Tasks without checks can be approved manually and are recorded as untested. A zero exit code describes a command result. It does not establish coverage of every acceptance criterion. Browser evidence requires your own browser checks.
+7. After a checked merge, **Deploy Vercel preview** uses an installed, authenticated Vercel CLI and the checkout’s existing project link. Confirm the upload of the exact merged revision to a preview environment. No production release is triggered by SubShell.
 
-The merge is all-or-nothing. SubShell validates in its own integration worktree, advances the selected target only on success, archives the Task, and cleans owned worktrees while preserving per-run branches.
+## Accounts and tools
 
-## Providers and Secrets
-
-Open **Providers** to detect Claude Code, Codex, Kiro, or Gemini, or add a custom executable. Native accounts use an isolated config directory by default. Copying an existing user config requires an explicit path; inheriting the whole user home is a separate full-access choice.
-
-Account credentials are stored in the operating-system keychain, injected only into that account's child process, and redacted from captured output. They are never stored in SQLite. Re-authenticate an account after an authentication failure; remove credentials before deleting an account that still has one.
-
-Automated tests use stand-in executables. Real provider checks are manual and should never run against contributor accounts in CI.
+- **Claude Code** can use an existing login. Add separate named profiles for Anthropic API keys or subscription tokens from [Claude’s setup-token flow](https://code.claude.com/docs/en/authentication). Each isolated profile has its own keychain entry. **Codex** supports existing logins and separate browser, device-code or API-key sign-in using the CLI keyring.
+- SubShell stores entered credentials in the OS keychain. Existing logins continue to use the CLI’s own storage. Additional provider accounts may incur separate charges. Stable shared prompt prefixes and on-demand worker file reads limit duplicated context. Actual token usage depends on provider reporting.
+- Reference PNG, JPEG and WebP images are passed to Codex as attachments. Claude Code receives image paths to read subject to permissions. Dictation appears only when the host exposes speech recognition. Video input is unavailable.
+- **MCP tools** lists hosted and local servers from a bundled marketplace. Add your own by address, by command or by pasting a README's JSON block. **Test** performs a real MCP handshake. "Connected" appears only after the server answers. Pick servers per goal or mark them on for new goals. Claude Code and Codex are supported. Credentials stay in the OS keychain and reach the CLI through its environment. Servers that use browser sign-in are authorized in the CLI. **Share with worker agents** and **Use without asking** are off by default. The second lets agents call every tool on that server, including tools that change data.
+- Verification history and MCP servers are stored locally by migrations 0013 and 0014. Back up the data directory before upgrading. Restore that backup if reverting to a build that supports only earlier schemas.
 
 ## Keyboard and Recovery
 

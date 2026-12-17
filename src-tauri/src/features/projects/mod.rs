@@ -1,3 +1,5 @@
+mod checks;
+
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
@@ -90,6 +92,20 @@ pub fn projects_files(
     let total = items.len();
     items.truncate(5_000);
     Ok(ProjectFiles { items, total })
+}
+
+/// Checks the repository already defines. Nothing runs until the user selects one.
+#[tauri::command]
+pub fn projects_checks(
+    input: ProjectId,
+    database: State<Database>,
+) -> Result<Page<checks::SuggestedCheck>, CommandError> {
+    let path: String = database.connect()?.query_row(
+        "SELECT path FROM projects WHERE id=?1",
+        [&input.project_id],
+        |row| row.get(0),
+    )?;
+    Ok(Page::first(checks::detect(Path::new(&path))))
 }
 
 pub(crate) fn open(
