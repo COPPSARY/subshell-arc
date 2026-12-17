@@ -1,11 +1,11 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { enqueueMerge } from "../workspace";
-import { approveReview, getReview } from "./api";
+import { approveReview, getReview, verifyReview } from "./api";
 import type { Review } from "./model";
 import { ReviewView } from "./ReviewView";
 
-vi.mock("./api", () => ({ getReview: vi.fn(), approveReview: vi.fn(), sendBackReview: vi.fn(), mergeReview: vi.fn() }));
+vi.mock("./api", () => ({ getReview: vi.fn(), verifyReview: vi.fn(), approveReview: vi.fn(), sendBackReview: vi.fn(), mergeReview: vi.fn() }));
 vi.mock("../workspace", () => ({ enqueueMerge: vi.fn() }));
 
 const review: Review = {
@@ -45,4 +45,21 @@ it("shows an archived review without offering another merge", async () => {
 
   expect(await screen.findByText("Merged and archived")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Merge locally" })).toBeNull();
+});
+
+it("keeps approval locked when an agent claims success but an independent check fails", async () => {
+  const pending = { ...review, validationCommands: ["npm test"], acceptanceCriteria: ["Works offline"] };
+  vi.mocked(getReview).mockResolvedValueOnce(pending);
+  vi.mocked(verifyReview).mockResolvedValueOnce({ ...pending, reports: [{
+    attemptId: review.id, attemptNumber: 1, phase: "review", createdAt: "2026-01-01",
+    checks: [{ command: "npm test", status: "failed", output: "a.ts failed offline", exitCode: 1 }],
+  }] });
+  render(<ReviewView taskId="task" />);
+  const approve = await screen.findByRole("button", { name: "Approve exact result" }) as HTMLButtonElement;
+  expect(approve.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Run checks" }));
+  expect(await screen.findByText("a.ts failed offline")).toBeTruthy();
+  expect(screen.getByText("Tests passed")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Repair with API/ })).toBeTruthy();
+  expect(approve.disabled).toBe(true);
 });

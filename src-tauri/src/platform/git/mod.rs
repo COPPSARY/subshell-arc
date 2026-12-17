@@ -3,7 +3,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -12,6 +12,7 @@ use std::{
 
 use serde::Serialize;
 
+use super::process::command;
 use crate::contracts::CommandError;
 
 #[derive(Clone, Debug, Serialize)]
@@ -49,7 +50,7 @@ impl GitService {
         query: &str,
         limit: usize,
     ) -> Result<Vec<(String, String)>, CommandError> {
-        let output = Command::new("git")
+        let output = command("git")
             .args([
                 "log",
                 "--all",
@@ -114,7 +115,7 @@ impl GitService {
     }
 
     pub fn files(&self, path: &Path) -> Result<Vec<String>, CommandError> {
-        let output = Command::new("git")
+        let output = command("git")
             .args([
                 "ls-files",
                 "--cached",
@@ -160,12 +161,12 @@ impl GitService {
         path: &Path,
         base_revision: &str,
     ) -> Result<ExactGitDiff, CommandError> {
-        let names = Command::new("git")
+        let names = command("git")
             .args(["diff", "--name-only", "-z", base_revision, "--"])
             .current_dir(path)
             .output()
             .map_err(|error| CommandError::new("git_unavailable", error.to_string()))?;
-        let tracked = Command::new("git")
+        let tracked = command("git")
             .args([
                 "diff",
                 "--binary",
@@ -189,7 +190,7 @@ impl GitService {
                 }),
             ));
         }
-        let untracked = Command::new("git")
+        let untracked = command("git")
             .args(["ls-files", "--others", "--exclude-standard", "-z"])
             .current_dir(path)
             .output()
@@ -215,7 +216,7 @@ impl GitService {
 
         let mut patch = tracked.stdout;
         for file in new_files {
-            let output = Command::new("git")
+            let output = command("git")
                 .args([
                     "diff",
                     "--no-index",
@@ -309,7 +310,7 @@ impl GitService {
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).map_err(io_error)?;
         }
-        let output = Command::new("git")
+        let output = command("git")
             .args([
                 "worktree",
                 "add",
@@ -357,6 +358,29 @@ impl GitService {
                 "The approved Run branch already exists",
             ));
         }
+        let revision =
+            self.snapshot_commit(repository, base_revision, destination, patch, message)?;
+        git_command(
+            repository,
+            [
+                "update-ref",
+                &format!("refs/heads/{branch_name}"),
+                &revision,
+                "0000000000000000000000000000000000000000",
+            ],
+            None,
+        )?;
+        Ok(revision)
+    }
+
+    pub fn snapshot_commit(
+        &self,
+        repository: &Path,
+        base_revision: &str,
+        destination: &Path,
+        patch: &[u8],
+        message: &str,
+    ) -> Result<String, CommandError> {
         self.create_worktree(repository, base_revision, destination)?;
         let result = (|| {
             apply_patch(destination, patch)?;
@@ -375,16 +399,6 @@ impl GitService {
                 None,
             )?;
             let revision = git(destination, ["rev-parse", "HEAD"])?;
-            git_command(
-                repository,
-                [
-                    "update-ref",
-                    &format!("refs/heads/{branch_name}"),
-                    &revision,
-                    "0000000000000000000000000000000000000000",
-                ],
-                None,
-            )?;
             Ok(revision)
         })();
         let _ = self.remove_worktree(repository, destination);
@@ -400,7 +414,11 @@ impl GitService {
     ) -> Result<String, CommandError> {
         self.create_worktree(repository, expected_target, destination)?;
         for revision in commits {
-            if let Err(error) = git_command(destination, ["cherry-pick", revision], None) {
+            if let Err(error) = git_command(
+                destination,
+                ["cherry-pick", "--allow-empty", revision],
+                None,
+            ) {
                 let files = git(destination, ["diff", "--name-only", "--diff-filter=U"])
                     .unwrap_or_default()
                     .lines()
@@ -414,16 +432,6 @@ impl GitService {
             }
         }
         git(destination, ["rev-parse", "HEAD"])
-    }
-
-    pub fn remove_branch(&self, repository: &Path, branch_name: &str) -> Result<(), CommandError> {
-        validate_branch_name(repository, branch_name)?;
-        git_command(
-            repository,
-            ["update-ref", "-d", &format!("refs/heads/{branch_name}")],
-            None,
-        )?;
-        Ok(())
     }
 
     pub fn publish_integration(
@@ -470,7 +478,7 @@ impl GitService {
         repository: &Path,
         destination: &Path,
     ) -> Result<(), CommandError> {
-        let _ = Command::new("git")
+        let _ = command("git")
             .args(["worktree", "unlock"])
             .arg(destination)
             .current_dir(repository)
@@ -518,7 +526,7 @@ fn git_command<const N: usize>(
     args: [&str; N],
     stdin: Option<&[u8]>,
 ) -> Result<Vec<u8>, CommandError> {
-    let mut command = Command::new("git");
+    let mut command = command("git");
     command.args(args).current_dir(path);
     if stdin.is_some() {
         command.stdin(Stdio::piped());
@@ -550,7 +558,7 @@ fn git_command<const N: usize>(
 }
 
 fn git_status<const N: usize>(path: &Path, args: [&str; N]) -> Result<bool, CommandError> {
-    Command::new("git")
+    command("git")
         .args(args)
         .current_dir(path)
         .stdout(Stdio::null())
@@ -598,7 +606,7 @@ fn collect_markdown(root: &Path, directory: &Path, files: &mut Vec<String>, dept
 }
 
 fn git<const N: usize>(path: &Path, args: [&str; N]) -> Result<String, CommandError> {
-    let output = Command::new("git")
+    let output = command("git")
         .args(args)
         .current_dir(path)
         .output()
@@ -629,6 +637,7 @@ fn null_device() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use tempfile::tempdir;
 
     fn repository() -> tempfile::TempDir {

@@ -27,6 +27,7 @@ describe("AppShell", () => {
       ["Tasks", "No tasks yet"],
       ["Agents", "Agents"],
       ["Providers", "Provider accounts"],
+      ["MCP tools", "MCP servers"],
     ];
 
     for (const [button, heading] of destinations) {
@@ -35,6 +36,15 @@ describe("AppShell", () => {
       expect(screen.getByRole("heading", { name: heading })).toBeTruthy();
       expect(destination.getAttribute("aria-current")).toBe("page");
     }
+  });
+
+  it("opens the next destination at the top after scrolling a long goal", async () => {
+    render(<AppShell />);
+    const heading = await screen.findByRole("heading", { name: "Open your first project" });
+    heading.closest("main > section")!.scrollTop = 280;
+    fireEvent.click(screen.getByRole("button", { name: "Providers" }));
+    const accounts = await screen.findByRole("heading", { name: "Provider accounts" });
+    expect(accounts.closest("main > section")!.scrollTop).toBe(0);
   });
 
   it("keeps successful backend health internal", () => {

@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CircleStop, CircleX, Clock3, FileDiff, ListTodo, Plus, Play, X } from "lucide-react";
 import { listContextSources, previewContext, type ContextPreview } from "../context";
-import { createProvider, detectProviders, listProviders, type GenericProfile } from "../providers";
-import { ProviderIcon } from "../providers/ProviderIcon";
-import type { Project } from "../projects";
+import { connectProvider, detectProviders, listProviders, ProviderIcon, type GenericProfile } from "../providers";
+import type { Project, GoalSpec } from "../projects";
 import type { Task } from "../tasks";
 import { ReviewView } from "../review";
 import { applyEnvironmentProfile, listAgentTemplates, listEnvironmentProfiles, type AgentTemplate, type EnvironmentProfile } from "../workspace";
@@ -15,9 +14,9 @@ import { agentLabel, statusDot, TaskOverview } from "./TaskOverview";
 type Draft = { providerId: string; instruction: string; role: string; selectedFiles: string[]; pattern: string; environmentFiles: string; environmentPreview: string[] | null; preview: ContextPreview | null; unitLimit: number | null };
 const draft = (): Draft => ({ providerId: "", instruction: "", role: "implementer", selectedFiles: [], pattern: "", environmentFiles: "", environmentPreview: [], preview: null, unitLimit: null });
 
-type Props = { project: Project; task: Task; autoStart?: boolean; initialRunId?: string | null; onAutoStartConsumed?: () => void; onActiveRunChange?: (runId: string | null) => void };
+type Props = { planner?: GoalSpec["planner"]; project: Project; task: Task; autoStart?: boolean; initialRunId?: string | null; onAutoStartConsumed?: () => void; onActiveRunChange?: (runId: string | null) => void };
 
-export function RunWorkspace({ project, task, autoStart = false, initialRunId, onAutoStartConsumed, onActiveRunChange }: Props) {
+export function RunWorkspace({ planner, project, task, autoStart = false, initialRunId, onAutoStartConsumed, onActiveRunChange }: Props) {
   const [providers, setProviders] = useState<GenericProfile[]>([]);
   const [templates, setTemplates] = useState<AgentTemplate[]>([]);
   const [environmentProfiles, setEnvironmentProfiles] = useState<EnvironmentProfile[]>([]);
@@ -34,12 +33,12 @@ export function RunWorkspace({ project, task, autoStart = false, initialRunId, o
   const [builderOpen, setBuilderOpen] = useState(false);
   const autoStarted = useRef(false);
   useEffect(() => { autoStarted.current = false; }, [task.id]);
-  useEffect(() => { outputListeners.current.clear(); Promise.all([listProviders(), listContextSources(project.id), listRuns(task.id), getTaskPlan(task.id), listAgentTemplates(project.id), listEnvironmentProfiles(project.id)]).then(([nextProviders, nextSources, existingRuns, taskPlan, nextTemplates, nextEnvironmentProfiles]) => { setProviders(nextProviders); setTemplates(nextTemplates); setEnvironmentProfiles(nextEnvironmentProfiles); setProvidersLoaded(true); setSources(nextSources); setRuns(existingRuns); setPlan(taskPlan); setActiveRunId(initialRunId && existingRuns.some((run) => run.id === initialRunId) ? initialRunId : existingRuns.find((run) => ["queued", "preparing", "running", "waiting"].includes(run.status))?.id ?? existingRuns.find((run) => run.role !== "planner" && run.status !== "succeeded")?.id ?? (reviewIsReady(existingRuns) ? "" : existingRuns[0]?.id ?? "")); setDrafts((items) => items.map((item) => ({ ...item, providerId: item.providerId || nextProviders[0]?.id || "" }))); }).catch((reason) => setError(errorMessage(reason))); }, [project.id, task.id]);
+  useEffect(() => { outputListeners.current.clear(); Promise.all([listProviders(), listContextSources(project.id), listRuns(task.id), getTaskPlan(task.id), listAgentTemplates(project.id), listEnvironmentProfiles(project.id)]).then(([nextProviders, nextSources, existingRuns, taskPlan, nextTemplates, nextEnvironmentProfiles]) => { setProviders(nextProviders); setTemplates(nextTemplates); setEnvironmentProfiles(nextEnvironmentProfiles); setProvidersLoaded(true); setSources(nextSources); setRuns(existingRuns); setPlan(taskPlan); setActiveRunId(initialRunId && existingRuns.some((run) => run.id === initialRunId) ? initialRunId : existingRuns.some((run) => run.background) ? "" : existingRuns.find((run) => ["queued", "preparing", "running", "waiting"].includes(run.status))?.id ?? existingRuns.find((run) => run.role !== "planner" && run.status !== "succeeded")?.id ?? (reviewIsReady(existingRuns) ? "" : existingRuns[0]?.id ?? "")); setDrafts((items) => items.map((item) => ({ ...item, providerId: item.providerId || nextProviders[0]?.id || "" }))); }).catch((reason) => setError(errorMessage(reason))); }, [project.id, task.id]);
   useEffect(() => { setActiveRunId(initialRunId && runs.some((run) => run.id === initialRunId) ? initialRunId : ""); }, [initialRunId]);
   useEffect(() => {
     let mounted = true;
     const refresh = () => Promise.all([listRuns(task.id), getTaskPlan(task.id)]).then(([items, taskPlan]) => { if (mounted) { setRuns(items); setPlan(taskPlan); } }).catch(() => undefined);
-    const timer = window.setInterval(refresh, 2000);
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 2500);
     return () => { mounted = false; window.clearInterval(timer); };
   }, [task.id]);
 
@@ -48,19 +47,20 @@ export function RunWorkspace({ project, task, autoStart = false, initialRunId, o
     autoStarted.current = true;
     setAutoLaunching(true);
     const instruction = "Inspect this goal and repository, then submit a bounded parallel plan through SubShell. Do not edit files in the planner Run.";
-    Promise.resolve(providers[0] ?? detectProviders().then((installed) => {
+    const selected = providers.find((profile) => (!planner || profile.id === planner.providerId) && (!profile.status || profile.status === "active"));
+    Promise.resolve(selected ?? (planner || providers.length ? Promise.reject(new Error("Select a ready account in Providers.")) : detectProviders().then((installed) => {
       const detected = installed[0];
       if (!detected) throw new Error("No supported AI CLI was found. Install Claude Code, Codex, Kiro, or Gemini, or add a Custom CLI in Providers.");
-      return createProvider({ id: "", displayName: detected.displayName, providerType: detected.key, executablePath: detected.executablePath, arguments: detected.arguments, resumeArguments: detected.resumeArguments, promptMode: detected.promptMode, configRootEnvVar: detected.configRootEnvVar, configSourcePath: null, inheritUserHome: true });
-    }))
+      return connectProvider(detected.key);
+    })))
       .then(async (provider) => {
         setProviders((current) => current.length ? current : [provider]);
         const context = await previewContext({ taskId: task.id, instruction, selectedFiles: [], pattern: null });
         setDrafts([{ ...draft(), providerId: provider.id, instruction, preview: context }]);
-        return startRuns(task.id, [{ providerId: provider.id, instruction, role: "planner", title: "Plan the goal", contextToken: context.token, approvedContext: context.content, environmentFiles: [] }], event);
+        return startRuns(task.id, [{ providerId: provider.id, instruction, role: "planner", title: "Plan the goal", plannerInputs: planner && (planner.images.length || planner.servers.length) ? { images: planner.images, servers: planner.servers } : undefined, contextToken: context.token, approvedContext: context.content, environmentFiles: [] }], event);
       })
-      .then((started) => { const runId = started[0]?.id ?? ""; setRuns(started); setActiveRunId(runId); if (runId) onActiveRunChange?.(runId); })
-      .catch((reason) => setError(String(reason)))
+      .then((started) => { const runId = started[0]?.background ? "" : started[0]?.id ?? ""; setRuns(started); selectRun(runId || null); })
+      .catch((reason) => setError(errorMessage(reason)))
       .finally(() => { setAutoLaunching(false); onAutoStartConsumed?.(); });
   }, [autoStart, providersLoaded, providers, task.id]);
 
@@ -82,8 +82,8 @@ export function RunWorkspace({ project, task, autoStart = false, initialRunId, o
   async function stop(runId: string) { await stopRun(runId); setRuns((items) => items.map((run) => run.id === runId ? { ...run, status: "cancelled" } : run)); }
   async function complete(runId: string) { setError(""); try { await completeRun(runId); const next = await listRuns(task.id); setRuns(next); const unfinished = next.find((run) => run.role !== "planner" && run.status !== "succeeded"); selectRun(unfinished?.id ?? null); } catch (reason) { setError(errorMessage(reason)); } }
   async function resume(runId: string) { setError(""); try { const resumed = await resumeRun(runId, event); setRuns((items) => items.map((run) => run.id === runId ? resumed : run)); selectRun(runId); } catch (reason) { setError(String(reason)); } }
-  async function retry(runId: string) { setError(""); try { const retried = await retryRun(runId, event); setRuns((items) => [...items, retried]); selectRun(retried.id); } catch (reason) { setError(errorMessage(reason)); } }
-  async function approvePlan(fullAccess: boolean) { if (!plan) return; setPlanBusy(true); setError(""); try { setPlan(await approveTaskPlan(plan.id, fullAccess, event)); const next = await listRuns(task.id); setRuns(next); const firstExecutor = next.find((run) => run.role !== "planner" && ["queued", "preparing", "running", "waiting"].includes(run.status)); selectRun(firstExecutor?.id ?? null); } catch (reason) { setError(errorMessage(reason)); } finally { setPlanBusy(false); } }
+  async function retry(runId: string) { setError(""); try { const retried = await retryRun(runId, event); setRuns((items) => [...items, retried]); selectRun(retried.background ? null : retried.id); } catch (reason) { setError(errorMessage(reason)); } }
+  async function approvePlan(fullAccess: boolean, accounts?: (string | null)[]) { if (!plan) return; setPlanBusy(true); setError(""); try { setPlan(await (accounts ? approveTaskPlan(plan.id, fullAccess, event, accounts) : approveTaskPlan(plan.id, fullAccess, event))); const next = await listRuns(task.id); setRuns(next); const firstExecutor = next.find((run) => run.role !== "planner" && ["queued", "preparing", "running", "waiting"].includes(run.status)); selectRun(firstExecutor?.background ? null : firstExecutor?.id ?? null); } catch (reason) { setError(errorMessage(reason)); } finally { setPlanBusy(false); } }
   async function rejectPlan() { if (!plan) return; setPlanBusy(true); setError(""); try { setPlan(await rejectTaskPlan(plan.id)); setRuns(await listRuns(task.id)); selectRun(null); } catch (reason) { setError(errorMessage(reason)); } finally { setPlanBusy(false); } }
   function selectRun(runId: string | null) { setActiveRunId(runId ?? ""); onActiveRunChange?.(runId); }
   const subscribeOutput = useCallback((runId: string, listener: (chunk: RunOutputChunk) => void) => { outputListeners.current.set(runId, listener); return () => { if (outputListeners.current.get(runId) === listener) outputListeners.current.delete(runId); }; }, []);
@@ -96,7 +96,7 @@ export function RunWorkspace({ project, task, autoStart = false, initialRunId, o
     {plan?.status === "proposed" && activeRunId && <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-waiting/40 bg-[#17150f] px-3 text-xs"><span aria-hidden="true" className="size-1.5 rounded-full bg-waiting" /><strong className="font-medium text-primary">Plan ready</strong><span className="min-w-0 flex-1 truncate text-secondary">{plan.assignments.length} assignments need your approval</span><button className="button-secondary" onClick={() => { setBuilderOpen(false); selectRun(null); }} type="button">Review plan</button></div>}
     {error && <p className="error-banner" role="alert">{error}</p>}
     {autoLaunching && <p className="empty-row">Building focused context and starting the agent…</p>}
-    {runs.length > 0 && !builderOpen && (activeRunId ? <RunInspector activeRunId={activeRunId} baseBranch={task.baseBranch} baseRevision={task.baseRevision} onComplete={complete} onNewSession={() => setBuilderOpen(true)} onResume={resume} onRetry={retry} onSelectRun={selectRun} onStop={stop} runs={runs} subscribeOutput={subscribeOutput} /> : plan?.status === "proposed" ? <TaskOverview onApprovePlan={approvePlan} onRejectPlan={rejectPlan} onSelectRun={selectRun} plan={plan} planBusy={planBusy} runs={runs} task={task} /> : reviewReady ? <ReviewView readOnly={taskClosed} taskId={task.id} /> : <TaskOverview onSelectRun={selectRun} runs={runs} task={task} />)}
+    {runs.length > 0 && !builderOpen && (activeRunId ? <RunInspector activeRunId={activeRunId} baseBranch={task.baseBranch} baseRevision={task.baseRevision} onComplete={complete} onNewSession={() => setBuilderOpen(true)} onResume={resume} onRetry={retry} onSelectRun={selectRun} onStop={stop} runs={runs} subscribeOutput={subscribeOutput} /> : plan?.status === "proposed" ? <TaskOverview onStop={stop} accounts={providers.filter((p) => !p.status || p.status === "active")} onApprovePlan={approvePlan} onRejectPlan={rejectPlan} onSelectRun={selectRun} plan={plan} planBusy={planBusy} runs={runs} task={task} /> : reviewReady ? <ReviewView readOnly={taskClosed} taskId={task.id} /> : <TaskOverview onStop={stop} onSelectRun={selectRun} runs={runs} task={task} />)}
     {showBuilder && <div className="min-h-0 flex-1 overflow-auto pb-5"><div className="grid gap-4 xl:grid-cols-2">{drafts.map((item, index) => <article className="form-panel" key={index}>
       <div className="flex items-center justify-between"><h3 className="font-medium">Assignment {index + 1}</h3>{drafts.length > 1 && <button className="icon-button" aria-label={`Remove assignment ${index + 1}`} onClick={() => setDrafts((items) => items.filter((_, itemIndex) => itemIndex !== index))} type="button"><X size={14} /></button>}</div>
       {templates.length > 0 && <label>Agent template<select defaultValue="" onChange={(event) => { const template = templates.find((value) => value.id === event.target.value); if (template) update(index, { providerId: template.providerId ?? item.providerId, instruction: template.instruction, role: template.role, environmentFiles: template.environmentFiles.join("\n"), environmentPreview: null, preview: null, unitLimit: template.unitLimit }); }}><option value="">Custom assignment</option>{templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}</select></label>}

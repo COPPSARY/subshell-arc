@@ -13,3 +13,4 @@ export function loginCodex(id: string, method: "browser" | "device", onEvent: (e
 }
 export const stopCodexLogin = (id: string) => invoke<void>("providers_codex_login_stop", { input: { id } });
 export const logoutCodex = (id: string) => invoke<GenericProfile>("providers_codex_logout", { input: { id } });
+export const connectProvider = (key: string) => invoke<GenericProfile>("providers_connect", { key });

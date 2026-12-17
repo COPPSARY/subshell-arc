@@ -116,18 +116,25 @@ pub(crate) fn build(
         .ok_or_else(|| CommandError::new("task_not_found", "Task was not found"))?;
     let root = project_path(database, &task.project_id)?;
     let available = git.files(&root)?;
+    // Keep the shared prefix stable across assignments for providers with prefix caching.
     let mut content = format!(
-        "# Task\n\nTitle: {}\n\nStatus: {}\n\n{}\n\nAssignment: {}\n\nAcceptance criteria:\n{}\n\nAllowed paths:\n{}\n\nValidation commands:\n{}\n\nDecisions:\n{}\n\n# Built-in safety skill\n\n{}\n",
-        task.title,
-        task.status,
-        task.description,
-        input.instruction,
-        lines(&task.acceptance_criteria),
-        lines(&task.allowed_paths),
-        lines(&task.validation_commands),
-        lines(&task.decisions),
-        SKILL
+        "# Built-in safety skill\n\n{SKILL}\n\n# Task\n\n{}",
+        task.title
     );
+    if !task.description.is_empty() && task.description != task.title {
+        content.push_str(&format!("\n\n{}", task.description));
+    }
+    for (name, items) in [
+        ("Acceptance criteria", &task.acceptance_criteria),
+        ("Allowed paths", &task.allowed_paths),
+        ("Validation commands", &task.validation_commands),
+        ("Decisions", &task.decisions),
+    ] {
+        if !items.is_empty() {
+            content.push_str(&format!("\n\n{name}:\n{}", lines(items)));
+        }
+    }
+    content.push_str(&format!("\n\nAssignment: {}\n", input.instruction));
     let mut entries = vec![ContextEntry {
         source: "task".into(),
         bytes: content.len(),

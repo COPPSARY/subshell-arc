@@ -11,4 +11,5 @@ pub mod review;
 pub mod runs;
 pub mod tasks;
 pub mod timeline;
+pub mod tools;
 pub mod workspace;

@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Circle, CircleAlert, CircleCheck, Eye, GripVertical, ListChecks, LoaderCircle, Plus, TriangleAlert } from "lucide-react";
-import type { Project } from "../projects";
+import type { Project, GoalSpec } from "../projects";
 import { RunWorkspace } from "../runs";
 import { createTask, getTask, listTasks, updateTaskStatus, type CreateTaskInput } from "./api";
 import type { Task } from "./model";
 
-type Props = { project?: Project | null; initialTask?: Task | null; autoStartTaskId?: string | null; initialRunId?: string | null; onAutoStartConsumed?: () => void; onSelectTask?: (task: Task | null) => void; onSelectRun?: (runId: string | null) => void };
+type Props = { planner?: GoalSpec["planner"]; project?: Project | null; initialTask?: Task | null; autoStartTaskId?: string | null; initialRunId?: string | null; onAutoStartConsumed?: () => void; onSelectTask?: (task: Task | null) => void; onSelectRun?: (runId: string | null) => void };
 
 const columns = [
   { name: "Backlog", moveStatus: "task", icon: Circle, statuses: ["task", "idea", "queued"], iconClass: "text-secondary" },
@@ -16,7 +16,7 @@ const columns = [
 ] as const;
 const knownStatuses = new Set<string>(columns.flatMap((column) => column.statuses));
 
-export function TasksView({ project, initialTask, autoStartTaskId, initialRunId, onAutoStartConsumed, onSelectTask, onSelectRun }: Props) {
+export function TasksView({ planner, project, initialTask, autoStartTaskId, initialRunId, onAutoStartConsumed, onSelectTask, onSelectRun }: Props) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [selected, setSelected] = useState<Task | null>(initialTask ?? null);
   const [creating, setCreating] = useState(false);
@@ -39,7 +39,7 @@ export function TasksView({ project, initialTask, autoStartTaskId, initialRunId,
     if (!selected) return;
     let mounted = true;
     const refresh = () => getTask(selected.id).then((next) => { if (mounted) { setSelected(next); setTasks((items) => items.map((item) => item.id === next.id ? next : item)); onSelectTask?.(next); } }).catch(() => undefined);
-    const timer = window.setInterval(refresh, 2000);
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 2500);
     return () => { mounted = false; window.clearInterval(timer); };
   }, [selected?.id]);
   async function moveTask(task: Task, status: string) {
@@ -51,7 +51,7 @@ export function TasksView({ project, initialTask, autoStartTaskId, initialRunId,
     } catch (reason) { setError(errorMessage(reason)); }
   }
   if (!project) return <div className="w-full p-7"><h1 className="text-[15px] font-medium">No tasks yet</h1><p className="mt-2 text-sm text-secondary">Open a project folder before creating a coordinated task.</p></div>;
-  if (selected) return <div className="flex h-full w-full flex-col overflow-hidden px-4 pb-3"><header className="flex h-12 shrink-0 items-center gap-3 border-b border-line"><button className="icon-button" aria-label="Back to tasks" onClick={() => { setSelected(null); onSelectTask?.(null); }} type="button"><ArrowLeft size={14} /></button><div className="min-w-0"><h1 className="truncate text-[15px] font-medium">{selected.title}</h1><p className="mt-0.5 truncate text-[11px] text-tertiary">{selected.description && selected.description !== selected.title ? selected.description : `${project.name} · ${selected.baseBranch}`}</p></div><span className="status-pill ml-auto"><span aria-hidden="true" className={`size-2 rounded-full ${taskStatusDot(selected.status)}`} />{taskStage(selected.status)}</span></header>{error && <p className="error-banner my-2" role="alert">{error}</p>}<RunWorkspace autoStart={selected.id === autoStartTaskId} initialRunId={initialRunId} onActiveRunChange={onSelectRun} onAutoStartConsumed={onAutoStartConsumed} project={project} task={selected} /></div>;
+  if (selected) return <div className="flex h-full w-full flex-col overflow-hidden px-4 pb-3"><header className="flex h-12 shrink-0 items-center gap-3 border-b border-line"><button className="icon-button" aria-label="Back to tasks" onClick={() => { setSelected(null); onSelectTask?.(null); }} type="button"><ArrowLeft size={14} /></button><div className="min-w-0"><h1 className="truncate text-[15px] font-medium">{selected.title}</h1><p className="mt-0.5 truncate text-[11px] text-tertiary">{selected.description && selected.description !== selected.title ? selected.description : `${project.name} · ${selected.baseBranch}`}</p></div><span className="status-pill ml-auto"><span aria-hidden="true" className={`size-2 rounded-full ${taskStatusDot(selected.status)}`} />{taskStage(selected.status)}</span></header>{error && <p className="error-banner my-2" role="alert">{error}</p>}<RunWorkspace key={selected.id} planner={planner} autoStart={selected.id === autoStartTaskId} initialRunId={initialRunId} onActiveRunChange={onSelectRun} onAutoStartConsumed={onAutoStartConsumed} project={project} task={selected} /></div>;
   return <div className="min-h-full w-full p-5"><header className="flex min-h-14 items-center justify-between border-b border-line"><div><h1 className="text-base font-medium">Tasks</h1><p className="mt-1 text-xs text-tertiary">{project.name} · {tasks.length} workspace{tasks.length === 1 ? "" : "s"}</p></div><button className="button-primary" onClick={() => setCreating(true)} type="button"><Plus size={14} />New task</button></header>
     {error && <p className="error-banner" role="alert">{error}</p>}{project.git.dirty && <p className="flex min-h-10 items-center gap-2 border-b border-line px-2 text-xs text-secondary"><TriangleAlert aria-hidden="true" className="shrink-0 text-[#cabd8a]" size={14} />New tasks use committed HEAD; uncommitted changes stay in this checkout.</p>}
     {creating && <TaskForm dirty={project.git.dirty} onCancel={() => setCreating(false)} onCreate={async (values) => { try { const task = await createTask({ ...values, projectId: project.id }); setTasks((items) => [task, ...items]); setSelected(task); onSelectTask?.(task); setCreating(false); } catch (reason) { setError(errorMessage(reason)); } }} />}

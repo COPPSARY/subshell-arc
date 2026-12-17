@@ -1,14 +1,17 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
+mod deployment;
+pub use deployment::*;
+mod verification;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::State;
 use uuid::Uuid;
+pub use verification::*;
 
 use crate::{
     contracts::CommandError,
@@ -55,6 +58,10 @@ pub struct Review {
     pub combined_patch: String,
     pub runs: Vec<RunSnapshot>,
     pub conflicts: Vec<ConflictFlag>,
+    pub acceptance_criteria: Vec<String>,
+    pub validation_commands: Vec<String>,
+    pub reports: Vec<Report>,
+    pub merged_revision: Option<String>,
     pub validation_evidence: Vec<ValidationEvidence>,
 }
 
@@ -141,13 +148,20 @@ pub fn review_send_back(
 }
 
 #[tauri::command]
-pub fn review_merge(
+pub async fn review_merge(
     input: MergeInput,
-    database: State<Database>,
-    paths: State<RuntimePaths>,
-    git: State<GitService>,
+    database: State<'_, Database>,
+    paths: State<'_, RuntimePaths>,
+    git: State<'_, GitService>,
 ) -> Result<String, CommandError> {
-    merge(input, &database, &paths, &git)
+    let (db, paths, git) = (
+        database.inner().clone(),
+        paths.inner().clone(),
+        git.inner().clone(),
+    );
+    tauri::async_runtime::spawn_blocking(move || merge(input, &db, &paths, &git))
+        .await
+        .map_err(|e| CommandError::new("merge_error", e.to_string()))?
 }
 
 pub(crate) fn get_or_create(
@@ -258,6 +272,19 @@ pub(crate) fn decide(
             "The visible review is not the submitted review",
         ));
     }
+    if decision == "approved" && !review.validation_commands.is_empty() {
+        let report = review
+            .reports
+            .iter()
+            .find(|r| r.attempt_id == review.id)
+            .ok_or_else(|| {
+                CommandError::new(
+                    "verification_required",
+                    "Run the independent checks before approval",
+                )
+            })?;
+        verification::require_pass(&report.checks)?;
+    }
     let task = reviewable_task(database, &review.task_id)?;
     let evidence = validation_evidence(database, &review.task_id)?;
     let captured = capture_runs(database, git, &task)?;
@@ -269,10 +296,10 @@ pub(crate) fn decide(
     }
     let mut connection = database.connect()?;
     let transaction = connection.transaction()?;
-    transaction.execute(
+    if transaction.execute(
         "UPDATE review_attempts SET decision=?1,feedback=?2,decided_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?3 AND decision='pending'",
         params![decision, input.feedback.trim(), input.attempt_id],
-    )?;
+    )? != 1 {return Err(CommandError::new("review_already_decided","Review has already been decided"))}
     let next = if decision == "approved" {
         "approved"
     } else {
@@ -423,6 +450,9 @@ fn perform_merge(
     fs::create_dir_all(&scratch).map_err(io_error)?;
     let mut commits = Vec::new();
     for (position, run) in review.runs.iter().enumerate() {
+        if run.patch_sha256 == sha256(&[]) {
+            continue;
+        }
         let branch = format!(
             "subshell/{}/{:02}-{}",
             short_id(&task.id),
@@ -466,8 +496,10 @@ fn perform_merge(
     let integration = scratch.join("combined");
     let integrated =
         git.prepare_integration(project_path, &task.base_revision, &commits, &integration)?;
-    for command in &task.validation_commands {
-        run_validation(&integration, command)?;
+    let checks = verification::execute(&integration, &task.validation_commands);
+    verification::record(database, review, "merge", &checks)?;
+    if !task.validation_commands.is_empty() {
+        verification::require_pass(&checks)?;
     }
     git.publish_integration(
         project_path,
@@ -719,7 +751,13 @@ fn review_by_id(database: &Database, id: &str) -> Result<Review, CommandError> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let combined_patch = String::from_utf8_lossy(&fs::read(&row.7).map_err(io_error)?).into_owned();
+    let task = tasks::get(database, &row.1)?
+        .ok_or_else(|| CommandError::new("task_not_found", "Task unavailable"))?;
     Ok(Review {
+        reports: verification::history(database,&row.1)?,
+        merged_revision: connection.query_row("SELECT result_revision FROM merge_attempts WHERE review_attempt_id=?1 AND status='succeeded'",[id],|row|row.get(0)).optional()?,
+        acceptance_criteria: task.acceptance_criteria,
+        validation_commands: task.validation_commands,
         id: row.0,
         task_id: row.1,
         attempt_number: row.2,
@@ -768,31 +806,6 @@ fn project_path(database: &Database, project_id: &str) -> Result<PathBuf, Comman
         [project_id],
         |row| row.get::<_, String>(0),
     )?))
-}
-
-fn run_validation(directory: &Path, command: &str) -> Result<(), CommandError> {
-    if command.trim().is_empty() {
-        return Ok(());
-    }
-    #[cfg(windows)]
-    let output = Command::new("cmd")
-        .args(["/C", command])
-        .current_dir(directory)
-        .output();
-    #[cfg(not(windows))]
-    let output = Command::new("sh")
-        .args(["-lc", command])
-        .current_dir(directory)
-        .output();
-    let output = output.map_err(io_error)?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let message = String::from_utf8_lossy(&output.stderr);
-    Err(CommandError::new(
-        "validation_failed",
-        message.chars().take(4000).collect::<String>(),
-    ))
 }
 
 fn file_key(path: &str) -> String {
@@ -849,7 +862,13 @@ mod tests {
                 cmd: command.into(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
-                url: "tauri://localhost".parse().unwrap(),
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
                 body: tauri::ipc::InvokeBody::Json(serde_json::json!({"input": input})),
                 headers: Default::default(),
                 invoke_key: tauri::test::INVOKE_KEY.into(),
@@ -993,8 +1012,12 @@ mod tests {
             .launch(
                 "run-1".into(),
                 ProcessSpec {
-                    executable: "/bin/sh".into(),
-                    arguments: vec!["-c".into(), "cat >/dev/null".into()],
+                    executable: if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into(),
+                    arguments: if cfg!(windows) {
+                        vec!["/d".into(), "/q".into()]
+                    } else {
+                        vec!["-c".into(), "cat >/dev/null".into()]
+                    },
                     cwd: worktrees[1].clone(),
                     environment: vec![("PATH".into(), std::env::var("PATH").unwrap())],
                     log_path: share_log,
@@ -1092,6 +1115,32 @@ mod tests {
             )
             .unwrap();
 
+        // A stand-in worker repairs only the named file. No provider or account is contacted.
+        let (program, args) = if cfg!(windows) {
+            ("cmd.exe", vec!["/d", "/c", "echo fixed>src\\auth.ts"])
+        } else {
+            ("/bin/sh", vec!["-c", "echo fixed > src/auth.ts"])
+        };
+        connection.execute("INSERT INTO generic_provider_profiles(provider_account_id,executable_path,arguments_json,prompt_mode) VALUES('provider',?1,?2,'stdin')",params![program,json(&args).unwrap()]).unwrap();
+        let context = root.path().join("context.md");
+        fs::write(&context, "Update authentication").unwrap();
+        fs::create_dir_all(paths.data_dir.join("runs/run-0/config")).unwrap();
+        connection
+            .execute(
+                "UPDATE agent_runs SET raw_log_path=?1,context_pack_path=?2 WHERE id='run-0'",
+                params![
+                    root.path().join("worker.log").to_string_lossy(),
+                    context.to_string_lossy()
+                ],
+            )
+            .unwrap();
+        let commands = vec!["echo src/auth.ts && git grep -q fixed -- src/auth.ts"];
+        connection
+            .execute(
+                "UPDATE tasks SET validation_commands_json=?1 WHERE id='task'",
+                [json(&commands).unwrap()],
+            )
+            .unwrap();
         let pending = invoke(&webview, "review_get", serde_json::json!({"taskId":"task"}));
         assert_eq!(pending["runs"].as_array().unwrap().len(), 2);
         assert!(
@@ -1101,6 +1150,36 @@ mod tests {
                 .iter()
                 .any(|flag| flag["category"] == "related_file")
         );
+        let checked = invoke(
+            &webview,
+            "review_verify",
+            serde_json::json!({"attemptId":pending["id"],"fingerprint":pending["fingerprint"]}),
+        );
+        assert_eq!(checked["reports"][0]["checks"][0]["status"], "failed");
+        assert_eq!(
+            decide(
+                ReviewDecisionInput {
+                    attempt_id: pending["id"].as_str().unwrap().into(),
+                    fingerprint: pending["fingerprint"].as_str().unwrap().into(),
+                    feedback: String::new()
+                },
+                "approved",
+                &database,
+                &git
+            )
+            .unwrap_err()
+            .code,
+            "validation_failed"
+        );
+        let pending = invoke(
+            &webview,
+            "review_repair",
+            serde_json::json!({"attemptId":pending["id"],"fingerprint":pending["fingerprint"]}),
+        );
+        assert_eq!(pending["reports"][0]["checks"][0]["status"], "passed");
+        assert_eq!(pending["reports"][1]["checks"][0]["status"], "failed");
+        assert_eq!(pending["attemptNumber"], 2);
+        assert!(!repository.join(files[0]).exists());
         let approved = invoke(
             &webview,
             "review_approve",
@@ -1133,8 +1212,10 @@ mod tests {
             Some(revision.as_str())
         );
         assert_eq!(
-            fs::read_to_string(repository.join(files[0])).unwrap(),
-            files[0]
+            fs::read_to_string(repository.join(files[0]))
+                .unwrap()
+                .trim(),
+            "fixed"
         );
         assert_eq!(
             fs::read_to_string(repository.join(files[1])).unwrap(),

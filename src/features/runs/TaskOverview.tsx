@@ -1,27 +1,37 @@
-import { Check, Circle, CircleX, LoaderCircle, TerminalSquare } from "lucide-react";
+import { Square, Check, Circle, CircleX, LoaderCircle, TerminalSquare } from "lucide-react";
 import type { Task } from "../tasks";
 import { ContextSharePanel } from "../context/ContextSharePanel";
 import type { Run, TaskPlan } from "./model";
 import { TaskPlanPanel } from "./TaskPlanPanel";
 
-export function TaskOverview({ onApprovePlan, onRejectPlan, onSelectRun, plan, planBusy = false, runs, task }: { onApprovePlan?: (fullAccess: boolean) => void; onRejectPlan?: () => void; onSelectRun: (id: string) => void; plan?: TaskPlan; planBusy?: boolean; runs: Run[]; task: Task }) {
-  const active = runs.find((run) => ["queued", "preparing", "running", "waiting"].includes(run.status)) ?? runs[0];
-  const failed = runs.some((run) => ["failed", "cancelled"].includes(run.status));
-  const succeeded = runs.length > 0 && runs.every((run) => run.status === "succeeded");
+export function TaskOverview({ onStop, accounts, onApprovePlan, onRejectPlan, onSelectRun, plan, planBusy = false, runs, task }: { onStop?: (id: string) => void; accounts?: { id: string; displayName: string }[]; onApprovePlan?: (fullAccess: boolean, accounts?: (string | null)[]) => void; onRejectPlan?: () => void; onSelectRun: (id: string) => void; plan?: TaskPlan; planBusy?: boolean; runs: Run[]; task: Task }) {
+  const active = runs.find((run) => run.status === "running")
+    ?? runs.find((run) => run.status === "preparing")
+    ?? [...runs].reverse().find((run) => ["failed", "cancelled", "waiting"].includes(run.status))
+    ?? runs.find((run) => run.status === "queued") ?? runs.at(-1);
+  const workers = runs.filter((run) => run.role !== "planner");
+  const planning = !workers.length && runs.some((run) => run.role === "planner");
+  const failed = active && ["failed", "cancelled"].includes(active.status);
+  const succeeded = workers.length > 0 && workers.every((run) => run.status === "succeeded");
   const steps = [
-    { label: "Task created", state: "complete" },
-    { label: "Agent workspace prepared", state: runs.length ? "complete" : "pending" },
-    { label: "Implementation", state: failed ? "failed" : succeeded ? "complete" : active ? "active" : "pending" },
-    { label: "Ready for review", state: ["review", "approved", "merged", "archived"].includes(task.status) || succeeded ? "complete" : "pending" },
-  ] as const;
+    { label: "Plan", state: workers.length ? "complete" : failed ? "failed" : plan?.status === "proposed" ? "approval" : "active" },
+    { label: "Build in isolated worktrees", state: planning ? "pending" : failed ? "failed" : succeeded ? "complete" : "active" },
+    { label: "Review combined changes", state: succeeded ? "ready" : "pending" },
+    { label: "Verify acceptance criteria", state: "pending" },
+  ];
   return <div className="grid min-h-0 flex-1 overflow-auto bg-surface 2xl:grid-cols-[minmax(0,1fr)_18rem]" aria-label="Task overview">
     <div className="p-6">
-      {plan && onApprovePlan && onRejectPlan && <TaskPlanPanel busy={planBusy} onApprove={onApprovePlan} onReject={onRejectPlan} plan={plan} />}
-      <section className={plan ? "mt-6" : undefined}>
-        <p className="text-[11px] font-semibold uppercase tracking-wider text-tertiary">Implementation</p>
-        {active ? <><h2 className="mt-3 text-xl font-medium text-primary">{agentLabel(active, runs.indexOf(active))} is {active.status}</h2><p className="mt-2 max-w-3xl whitespace-pre-wrap text-sm leading-6 text-secondary">{active.instruction}</p><button className="button-primary mt-4" onClick={() => onSelectRun(active.id)} type="button"><TerminalSquare size={14} />Open live terminal</button></> : <><h2 className="mt-3 text-xl font-medium text-primary">Ready to start</h2><p className="mt-2 text-sm text-secondary">Add an agent session to begin work on this task.</p></>}
-      </section>
-
+      {plan && onApprovePlan && onRejectPlan && <TaskPlanPanel key={plan.id} accounts={accounts} busy={planBusy} onApprove={onApprovePlan} onReject={onRejectPlan} plan={plan} />}
+      {!plan && active && <section>
+        <p className="flex items-center gap-2 text-xs text-secondary"><span className={"size-2 rounded-full " + statusDot(active.status)} />{agentLabel(active, runs.indexOf(active))} · {active.background ? "Running in background" : active.status}</p>
+        <h2 className="mt-3 text-xl font-semibold tracking-tight text-primary">{failed ? "Run needs attention" : planning ? "Planning your change" : active.title || task.title}</h2>
+        <p className="mt-2 max-w-3xl whitespace-pre-wrap text-sm leading-6 text-secondary">{active.waitingReason || (planning ? task.description : active.instruction)}</p>
+        {active.background && <p className="mt-2 text-xs text-tertiary">You can switch projects while this runs.{planning && " Review the plan here before work begins."}</p>}
+        <div className="mt-4 flex gap-2">
+          <button className="button-secondary" onClick={() => onSelectRun(active.id)} type="button" data-tip="Inspect agent output and worktree changes"><TerminalSquare size={14} />{active.background || active.status !== "running" ? "View run log" : "Open live terminal"}</button>
+          {active.background && onStop && <button type="button" className="button-secondary" data-tip="Stop this run and keep its worktree" onClick={() => onStop(active.id)}><Square size={12} />Stop</button>}
+        </div>
+      </section>}
       <section className="mt-8">
         <h3 className="text-sm font-medium text-primary">Progress</h3>
         <ol aria-label="Task progress" className="mt-3 divide-y divide-line border-y border-line">{steps.map((step) => <li className="flex min-h-10 items-center gap-3 py-2 text-sm" key={step.label}>{step.state === "complete" ? <Check aria-hidden="true" className="text-complete" size={14} /> : step.state === "active" ? <LoaderCircle aria-hidden="true" className="text-accent" size={14} /> : step.state === "failed" ? <CircleX aria-hidden="true" className="text-failed" size={14} /> : <Circle aria-hidden="true" className="text-tertiary" size={14} />}<span className={step.state === "pending" ? "text-tertiary" : "text-primary"}>{step.label}</span><span className="ml-auto text-[10px] uppercase text-tertiary">{step.state}</span></li>)}</ol>

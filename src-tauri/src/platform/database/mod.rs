@@ -72,6 +72,7 @@ mod tests {
         "context_shares",
         "environment_profiles",
         "generic_provider_profiles",
+        "mcp_servers",
         "merge_attempts",
         "merge_queue",
         "notification_deliveries",
@@ -84,6 +85,7 @@ mod tests {
         "task_plans",
         "tasks",
         "timeline_events",
+        "verification_reports",
         "workspace_snapshots",
         "worktrees",
     ];
@@ -153,7 +155,7 @@ mod tests {
                 .unwrap(),
             1
         );
-        assert_eq!(database.schema_version().unwrap(), 12);
+        assert_eq!(database.schema_version().unwrap(), 14);
     }
 
     #[test]

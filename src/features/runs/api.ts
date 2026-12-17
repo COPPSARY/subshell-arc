@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ProcessUsage, Run, RunDiff, RunEvent, TaskPlan } from "./model";
 
-export type RunAssignment = { providerId: string; instruction: string; role?: string; title?: string; contextToken: string; approvedContext: string; environmentFiles: string[]; unitLimit?: number | null };
+export type RunAssignment = { plannerInputs?: { images: string[]; servers: string[] }; providerId: string; instruction: string; role?: string; title?: string; contextToken: string; approvedContext: string; environmentFiles: string[]; unitLimit?: number | null };
 export function startRuns(taskId: string, assignments: RunAssignment[], onEvent: (event: RunEvent) => void) {
   const channel = new Channel<RunEvent>(onEvent);
   return invoke<Run[]>("runs_start", { input: { taskId, assignments }, onEvent: channel });
@@ -15,11 +15,12 @@ export function retryRun(runId: string, onEvent: (event: RunEvent) => void) {
   const channel = new Channel<RunEvent>(onEvent);
   return invoke<Run>("runs_retry", { input: { runId }, onEvent: channel });
 }
+export const listProjectRuns = (projectId: string) => invoke<Run[]>("runs_project_list", { projectId });
 export const listRuns = (taskId: string) => invoke<{ items: Run[] }>("runs_list", { input: { taskId } }).then((page) => page.items);
 export const getTaskPlan = (taskId: string) => invoke<TaskPlan | null>("runs_plan_get", { input: { taskId } });
-export function approveTaskPlan(planId: string, fullAccess: boolean, onEvent: (event: RunEvent) => void) {
+export function approveTaskPlan(planId: string, fullAccess: boolean, onEvent: (event: RunEvent) => void, accounts?: (string | null)[]) {
   const channel = new Channel<RunEvent>(onEvent);
-  return invoke<TaskPlan>("runs_plan_approve", { input: { planId, fullAccess }, onEvent: channel });
+  return invoke<TaskPlan>("runs_plan_approve", { input: { planId, fullAccess, ...(accounts ? { accounts } : {}) }, onEvent: channel });
 }
 export const rejectTaskPlan = (planId: string) => invoke<TaskPlan>("runs_plan_reject", { input: { planId } });
 export const readRunOutput = (runId: string, cursor = 0) => invoke<{ bytes: number[]; nextCursor: number }>("runs_read_output", { input: { runId, cursor, limit: 65536 } });

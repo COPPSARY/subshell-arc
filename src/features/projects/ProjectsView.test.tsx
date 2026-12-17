@@ -53,3 +53,46 @@ it("turns a missing desktop backend into an actionable error", async () => {
 
   expect((await screen.findByRole("alert")).textContent).toContain("Restart the desktop app, then try again");
 });
+
+it("hands reviewed criteria and checks to task creation", async () => {
+  const start = vi.fn().mockResolvedValue(undefined);
+  render(<ProjectsView onStartGoal={start} />);
+  fireEvent.change(await screen.findByLabelText("What do you want the agent to do?"), { target: { value: "Fix forms" } });
+  fireEvent.click(screen.getByRole("button", { name: "Specification" }));
+  fireEvent.change(screen.getByLabelText("Acceptance criteria"), { target: { value: "Keyboard input\nKeyboard input" } });
+  fireEvent.change(screen.getByLabelText("Verification commands"), { target: { value: "npm test\nnpm run build" } });
+  fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
+  await waitFor(() => expect(start).toHaveBeenCalledWith(expect.anything(), "Fix forms", false, expect.objectContaining({
+    criteria: ["Keyboard input"], commands: ["npm test", "npm run build"],
+  })));
+});
+
+it("splits a pasted brief without making pasted commands executable", async () => {
+  render(<ProjectsView onStartGoal={vi.fn()} />);
+  const goal = await screen.findByLabelText("What do you want the agent to do?") as HTMLTextAreaElement;
+  fireEvent.change(goal, { target: { value: "Add search\nAcceptance criteria:\n- Finds partial titles\nConstraints: local only\nTest scenarios: npm test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Specification" }));
+  expect(goal.value).toBe("Add search");
+  expect((screen.getByLabelText("Acceptance criteria") as HTMLTextAreaElement).value).toBe("Finds partial titles");
+  expect((screen.getByLabelText("Technical constraints") as HTMLTextAreaElement).value).toBe("local only");
+  expect((screen.getByLabelText("Verification commands") as HTMLTextAreaElement).value).toBe("");
+});
+
+it("fills a template without overwriting user requirements or silently adding commands", async () => {
+  const start = vi.fn().mockResolvedValue(undefined);
+  render(<ProjectsView onStartGoal={start} />);
+  const goal = await screen.findByLabelText("What do you want the agent to do?");
+  fireEvent.change(goal, { target: { value: "Fix account switching" } });
+  fireEvent.click(screen.getByRole("button", { name: "Specification" }));
+  fireEvent.change(screen.getByLabelText("Technical constraints"), { target: { value: "Use the existing API" } });
+  fireEvent.click(screen.getByRole("button", { name: "View all 10" }));
+  fireEvent.click(screen.getByRole("button", { name: "Fix a bug" }));
+  expect((screen.getByLabelText("Acceptance criteria") as HTMLTextAreaElement).value).toMatch(/regression test/);
+  expect((screen.getByLabelText("Verification commands") as HTMLTextAreaElement).value).toBe("");
+  fireEvent.keyDown(goal, { key: "Enter" });
+  expect(start).not.toHaveBeenCalled();
+  fireEvent.keyDown(goal, { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(start).toHaveBeenCalledWith(expect.anything(), expect.stringContaining("Fix account switching"), false, expect.objectContaining({
+    constraints: ["Use the existing API"], commands: [],
+  })));
+});

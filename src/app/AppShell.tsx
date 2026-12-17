@@ -1,9 +1,11 @@
+import { Tooltips } from "../shared/ui/Tooltips";
+import { ToolsView } from "../features/tools";
 import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Search } from "lucide-react";
 import appIconUrl from "../../assets/app-icon.svg";
 import { getHealth } from "../features/health";
-import { listProjects, ProjectsView, restoreProject, type Project } from "../features/projects";
+import { useGoalDrafts, listProjects, ProjectsView, restoreProject, type GoalSpec, type Project } from "../features/projects";
 import { ProvidersView } from "../features/providers";
 import { approveReview, getReview, mergeReview } from "../features/review";
 import { AgentsView, decideQuit } from "../features/runs";
@@ -16,10 +18,12 @@ import { SafeQuitDialog } from "./SafeQuitDialog";
 import { WorkspaceView } from "../features/workspace";
 
 export function AppShell() {
+  const drafts = useGoalDrafts();
   const [active, setActive] = useState<DestinationName>("Projects");
   const [healthFailed, setHealthFailed] = useState(false);
   const [project, setProject] = useState<Project | null>(null);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const [planner, setPlanner] = useState<GoalSpec["planner"]>();
   const [autoStartTaskId, setAutoStartTaskId] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -53,14 +57,15 @@ export function AppShell() {
     return () => window.removeEventListener("keydown", keydown);
   }, []);
 
-  async function startGoal(selectedProject: Project, goal: string, confirmDirtyBase: boolean) {
+  async function startGoal(selectedProject: Project, goal: string, confirmDirtyBase: boolean, spec?: GoalSpec) {
     const task = await createTask({
       projectId: selectedProject.id,
       title: goal.split("\n", 1)[0].slice(0, 72),
       description: goal,
-      acceptanceCriteria: [], allowedPaths: [], validationCommands: [], decisions: [],
+      acceptanceCriteria: spec?.criteria ?? [], allowedPaths: [], validationCommands: spec?.commands ?? [], decisions: spec?.constraints ?? [],
       confirmDirtyBase,
     });
+    setPlanner(spec?.planner);
     setProject(selectedProject); setSelectedTask(task); setAutoStartTaskId(task.id); setSelectedRunId(null); setActive("Tasks");
   }
   async function openTask(task: Task, runId?: string | null) {
@@ -83,11 +88,12 @@ export function AppShell() {
     return items;
   }, [selectedTask?.id, selectedTask?.status, selectedTask?.title]);
   const activeView = active === "Projects"
-    ? <ProjectsView selectedProject={project} onSelect={(nextProject) => { if (nextProject.id !== project?.id) { setSelectedTask(null); setSelectedRunId(null); setAutoStartTaskId(null); } setProject(nextProject); }} onStartGoal={startGoal} />
+    ? <ProjectsView drafts={drafts} onManageTools={() => setActive("MCP tools")} selectedProject={project} onSelect={(nextProject) => { if (nextProject.id !== project?.id) { setSelectedTask(null); setSelectedRunId(null); setAutoStartTaskId(null); } setProject(nextProject); }} onStartGoal={startGoal} />
+    : active === "MCP tools" ? <ToolsView />
     : active === "Workspace"
       ? <WorkspaceView onOpen={openTask} onOpenResult={(taskId, runId) => getTask(taskId).then((task) => openTask(task, runId))} project={project} tasks={tasks} />
     : active === "Tasks"
-      ? <TasksView autoStartTaskId={autoStartTaskId} initialRunId={selectedRunId} initialTask={selectedTask} onAutoStartConsumed={() => setAutoStartTaskId(null)} onSelectRun={setSelectedRunId} onSelectTask={setSelectedTask} project={project} />
+      ? <TasksView planner={planner} autoStartTaskId={autoStartTaskId} initialRunId={selectedRunId} initialTask={selectedTask} onAutoStartConsumed={() => setAutoStartTaskId(null)} onSelectRun={setSelectedRunId} onSelectTask={setSelectedTask} project={project} />
       : active === "Agents"
         ? <AgentsView onNewGoal={() => setActive("Projects")} onOpen={(task, runId) => { setSelectedTask(task); setSelectedRunId(runId); setActive("Tasks"); }} project={project} tasks={tasks} />
       : active === "Providers"
@@ -98,37 +104,36 @@ export function AppShell() {
     <div className="grid h-full overflow-hidden grid-cols-[14rem_minmax(0,1fr)] bg-app xl:grid-cols-[15rem_minmax(0,1fr)]">
       <a className="sr-only z-[60] rounded bg-primary px-3 py-2 text-app focus:not-sr-only focus:fixed focus:left-3 focus:top-3" href="#main-content">Skip to main content</a>
       <aside className="flex min-h-0 flex-col border-r border-line bg-chrome">
-        <div className="flex h-12 items-center gap-3 border-b border-line px-4">
-          <img alt="" aria-hidden="true" className="size-7" height="28" src={appIconUrl} width="28" />
-          <div className="grid gap-0.5">
-            <strong className="text-sm tracking-wide text-primary">SubShell</strong>
-            <span className="text-[11px] text-tertiary">Agent coordination</span>
-          </div>
+        <div className="flex h-14 shrink-0 items-center gap-2.5 px-4">
+          <img alt="" className="size-6" src={appIconUrl} />
+          <strong className="text-sm font-semibold tracking-tight">SubShell</strong>
         </div>
-
+        <nav className="shell-nav" aria-label="Primary navigation">
+          <button data-tip="Search commands and destinations · Ctrl K" aria-label="Open command palette" onClick={() => setCommandsOpen(true)} type="button"><Search size={15} />Search<kbd>Ctrl K</kbd></button>
+          {destinations.map(({ name, tip, icon: Icon }) => (
+            <button data-tip={tip} aria-current={name === active ? "page" : undefined} key={name} onClick={() => setActive(name)} type="button">
+              <Icon aria-hidden="true" size={16} strokeWidth={1.7} />{name}
+            </button>
+          ))}
+        </nav>
         <WorkspaceRail onArchived={(taskId) => { if (selectedTask?.id === taskId) { setSelectedTask(null); setSelectedRunId(null); setAutoStartTaskId(null); } }} onSelect={(task, runId) => { setSelectedTask(task); setSelectedRunId(runId ?? null); setAutoStartTaskId(null); setActive("Tasks"); }} project={project} selectedRunId={selectedRunId} selectedTaskId={selectedTask?.id} />
 
         {healthFailed && <div aria-live="polite" className="mt-auto flex min-h-11 items-center gap-2 border-t border-line px-4 font-mono text-[11px] text-failed" role="status"><span aria-hidden="true" className="size-1.5 rounded-full bg-failed" />Backend unavailable</div>}
       </aside>
 
       <main className="min-h-0 min-w-0 bg-app" id="main-content">
-        <header className="flex h-12 items-center border-b border-line bg-chrome px-4 text-xs text-tertiary">
+        <header className="flex h-12 items-center border-b border-line bg-app px-6 text-xs text-tertiary">
           <div className="flex items-center gap-2">
             <span>{project?.name ?? "SubShell"}</span><span aria-hidden="true">/</span><strong className="font-medium text-primary">{active}</strong>
           </div>
-          <nav className="ml-auto flex items-center gap-1" aria-label="Primary navigation">
-            <button aria-label="Open command palette" className="group flex h-8 items-center gap-2 rounded-md px-2.5 text-xs text-secondary outline-none hover:bg-panel hover:text-primary focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent" onClick={() => setCommandsOpen(true)} title="Command palette (Ctrl/Cmd+K)" type="button"><Search aria-hidden="true" size={14} /><span className="hidden xl:inline">Commands</span><kbd className="hidden font-mono text-[9px] text-tertiary 2xl:inline">⌘K</kbd></button>
-            {destinations.map((destination) => {
-              const Icon = destination.icon;
-              return <button aria-label={destination.name} aria-current={destination.name === active ? "page" : undefined} className="group flex h-8 items-center gap-2 rounded-md px-2.5 text-xs text-secondary hover:bg-panel hover:text-primary focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent aria-[current=page]:bg-selected aria-[current=page]:text-primary" key={destination.name} onClick={() => setActive(destination.name)} title={destination.name} type="button"><Icon aria-hidden="true" className="group-aria-[current=page]:text-accent" size={14} strokeWidth={1.6} /><span className="hidden xl:inline">{destination.name}</span></button>;
-            })}
-          </nav>
+          {project && <span className="ml-auto font-mono text-[11px]">{project.git.branch} · {project.git.revision?.slice(0,7)}</span>}
         </header>
-        <section className="h-[calc(100vh-3rem)] min-h-0 overflow-auto" aria-live="polite">
+        <section key={active} className="h-[calc(100vh-3rem)] min-h-0 overflow-auto" aria-live="polite">
           {commandError && <p className="error-banner fixed bottom-4 right-4 z-40 max-w-md" role="alert">{commandError}</p>}
           {activeView}
         </section>
       </main>
+      <Tooltips />
       <CommandPalette commands={commands} onClose={() => setCommandsOpen(false)} open={commandsOpen} />
       {quitActiveRuns != null && <SafeQuitDialog activeRuns={quitActiveRuns} onDecision={(decision) => { if (decision !== "cancel") void decideQuit(decision); setQuitActiveRuns(null); }} />}
     </div>
