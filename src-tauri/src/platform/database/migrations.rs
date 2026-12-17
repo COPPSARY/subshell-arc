@@ -70,6 +70,38 @@ pub(super) fn apply(
         transaction.pragma_update(None, "user_version", migration.version)?;
         transaction.commit()?;
     }
+    repair_skipped_verification(connection, migrations, current)
+}
+
+/// An unmerged Windows build used version 13 for a different migration, so its
+/// databases skip `0013_verification.sql`. That file is atomic: if its table is
+/// missing, none of it was applied.
+fn repair_skipped_verification(
+    connection: &mut Connection,
+    migrations: &[Migration],
+    started_at: u32,
+) -> Result<(), DatabaseError> {
+    const VERIFICATION: u32 = 13;
+    if started_at < VERIFICATION {
+        return Ok(());
+    }
+    let Some(migration) = migrations
+        .iter()
+        .find(|migration| migration.version == VERIFICATION)
+    else {
+        return Ok(());
+    };
+    let transaction =
+        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let applied: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='verification_reports')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !applied {
+        transaction.execute_batch(migration.sql)?;
+    }
+    transaction.commit()?;
     Ok(())
 }
 
@@ -193,5 +225,52 @@ mod tests {
                 supported: 14
             }
         ));
+    }
+
+    #[test]
+    fn repairs_databases_that_skipped_the_verification_migration() {
+        let migrations = embedded().unwrap();
+        // 12: the public v0.0.2 release. 13: the unmerged Windows build.
+        // 14: that build after it was upgraded without this repair.
+        for found in [12, 13, 14] {
+            let mut connection = Connection::open_in_memory().unwrap();
+            apply(&mut connection, &migrations[..12]).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO projects (id, name, path, created_at, updated_at) \
+                 VALUES ('p1', 'Fixture', '/tmp/fixture', 'now', 'now')",
+                    [],
+                )
+                .unwrap();
+            if found == 14 {
+                connection.execute_batch(migrations[13].sql).unwrap();
+            }
+            connection
+                .pragma_update(None, "user_version", found)
+                .unwrap();
+
+            // The second start must leave the repaired database alone.
+            apply(&mut connection, &migrations).unwrap();
+            apply(&mut connection, &migrations).unwrap();
+
+            for query in [
+                "SELECT COUNT(planner_inputs_json) FROM agent_runs",
+                "SELECT COUNT(*) FROM verification_reports",
+                "SELECT COUNT(*) FROM mcp_servers",
+            ] {
+                let rows: u32 = connection.query_row(query, [], |row| row.get(0)).unwrap();
+                assert_eq!(rows, 0, "{query} from version {found}");
+            }
+            let projects: u32 = connection
+                .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(projects, 1);
+            assert_eq!(
+                connection
+                    .pragma_query_value::<u32, _>(None, "user_version", |row| row.get(0))
+                    .unwrap(),
+                14
+            );
+        }
     }
 }
